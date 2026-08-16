@@ -319,6 +319,7 @@ OBJS := \
  filename.o     \
  fn_misc.o      \
  fn_text.o      \
+ file_query.o   \
  fname_gen.o    \
  getopt.o       \
  keys.o         \
@@ -557,13 +558,20 @@ khelp.html: khelp.txt
 	khelp.html
 
 
-UNITTEST_RUNTGTS = run_krbtree_unittest run_dlink_unittest run_bitvector_unittest run_my_strutils_unittest run_my_fio_unittest run_lua_split_unittest run_unittest_tagfind
+UNITTEST_RUNTGTS = run_krbtree_unittest run_dlink_unittest run_bitvector_unittest run_my_strutils_unittest run_my_fio_unittest run_lua_split_unittest run_file_query_unittest run_unittest_tagfind
 ifndef K_WINDOWS
-UNITTEST_RUNTGTS += run_linux_process_unittest run_os_services_unittest
+UNITTEST_RUNTGTS += run_linux_process_unittest run_os_services_unittest run_file_attribs_unittest
 endif
 .PHONY: run_unittests $(UNITTEST_RUNTGTS)
 
 run_unittests: $(UNITTEST_RUNTGTS)
+
+run_file_query_unittest: file_query_unittest$(EXE_EXT)
+	./file_query_unittest$(EXE_EXT)
+
+file_query_unittest$(EXE_EXT): CXXFLAGS += -Werror
+file_query_unittest$(EXE_EXT): file_query_unittest.o file_query.o
+	$(LINK.cpp) $^ $(LOADLIBES) $(LDLIBS) -o $@
 
 .PHONY: sanitize
 ASAN_OPTIONS ?= detect_leaks=1
@@ -605,6 +613,13 @@ run_os_services_unittest: os_services_unittest$(EXE_EXT)
 
 os_services_unittest.o: CXXFLAGS += -Werror
 os_services_unittest$(EXE_EXT): os_services_unittest.o
+	$(LINK.cpp) $^ $(LOADLIBES) $(LDLIBS) -o $@
+
+run_file_attribs_unittest: file_attribs_unittest$(EXE_EXT)
+	./file_attribs_unittest$(EXE_EXT)
+
+file_attribs_unittest.o: CXXFLAGS += -Werror
+file_attribs_unittest$(EXE_EXT): file_attribs_unittest.o
 	$(LINK.cpp) $^ $(LOADLIBES) $(LDLIBS) -o $@
 
 run_dlink_unittest: dlink_unittest$(EXE_EXT)

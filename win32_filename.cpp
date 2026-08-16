@@ -22,6 +22,7 @@
 //
 
 #include "ed_main.h"
+#include "file_query.h"
 
 #define  CALLING_GetVolumeInformation  0
 #if      CALLING_GetVolumeInformation
@@ -175,7 +176,7 @@ STIL bool KeepMatch_( const WildCardMatchMode want, const unsigned have ) {
    const auto fFileOk( ToBOOL(want & ONLY_FILES) );
    const auto fDirOk ( ToBOOL(want & ONLY_DIRS ) );
    const auto fIsDir ( ToBOOL(have & FILE_ATTRIBUTE_DIRECTORY) );
-   const auto fIsFile( !fIsDir && (have & (FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_READONLY)) );
+   const auto fIsFile( !fIsDir );
    if( fDirOk && fIsDir  ) { return true; }
    return fFileOk && fIsFile;
    }
@@ -196,14 +197,24 @@ bool DirMatches::FoundNext() {
       d_fTriedFirst = true;
       d_hFindFile = Win32::FindFirstFile( d_buf.c_str(), &d_Win32_FindData );
       if( d_hFindFile == Win32::Invalid_Handle_Value() ) {
+         const auto errorCode( Win32::GetLastError() );
          d_ixDest = std::string::npos; // flag no more matches
+         if( !WindowsFindFirstFailureIsNoMatch(errorCode) ) {
+            d_error = "cannot enumerate wildcard '" + d_buf + "' (Windows error "
+                    + std::to_string(errorCode) + ")";
+            }
          return false; // failed!
          }
       return true;
       }
    const auto rv( Win32::FindNextFile( d_hFindFile, &d_Win32_FindData ) != 0 );
    if( !rv ) {
+      const auto errorCode( Win32::GetLastError() );
       d_ixDest = std::string::npos; // flag no more matches
+      if( errorCode != ERROR_NO_MORE_FILES ) {
+         d_error = "wildcard enumeration failed for '" + d_buf + "' (Windows error "
+                 + std::to_string(errorCode) + ")";
+         }
       }
    return rv;
    }
@@ -240,7 +251,7 @@ DirMatches::DirMatches( PCChar pszPrefix, PCChar pszSuffix, WildCardMatchMode wc
    if( fAbsolutize ) {
       d_buf = Path::Absolutize( d_buf.c_str() );
       }
-   const bool hasDriveLetter( isalpha( d_buf[0] ) && d_buf[1] == ':' ); // leading c: ?
+   const bool hasDriveLetter( d_buf.length() >= 2 && isalpha( d_buf[0] ) && d_buf[1] == ':' ); // leading c: ?
    if( hasDriveLetter ) {
       d_buf[0] = tolower( d_buf[0] );
       }

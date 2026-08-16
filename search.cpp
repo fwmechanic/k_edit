@@ -1189,7 +1189,7 @@ bool ARG::mgl() {
    if( pGen ) {
       auto ix(0);
       Path::str_t pbuf;
-      while( pGen.get()->VGetNextName( pbuf ) ) {
+      while( pGen.get()->VGetNextName( pbuf ) == PathGenNext::item ) {
          DBG( "  [%d] = '%" PR_BSR "'", ix++, BSR(pbuf) );
          }
       }
@@ -1223,8 +1223,14 @@ bool ARG::mfgrep() {
    else {                         0 && DBG( "%s using %" PR_BSR, __PRETTY_FUNCTION__, BSR(pGen.get()->srSrc()) );
       mh.InitLogFile( *(pSrchr.get()), pGen.get()->srSrc() );
       Path::str_t pbuf;
-      while( pGen.get()->VGetNextName( pbuf ) ) {
+      PathGenNext next;
+      while( (next=pGen.get()->VGetNextName(pbuf)) == PathGenNext::item ) {
          MFGrepProcessFile( pbuf.c_str(), pSrchr.get() );
+         }
+      if( next == PathGenNext::error ) {
+         ErrorDialogBeepf( "%s", pGen->Error().c_str() );
+         mh.ShowResults();
+         return false;
          }
       }
    mh.ShowResults();
@@ -1321,8 +1327,12 @@ STATIC_FXN void DoMultiFileReplace( CharWalkerReplace &mrcw ) {
       }
    else {
       Path::str_t pbuf;
-      while( pGen->VGetNextName( pbuf ) ) {  // VGetNextName returns false on user break (quit) via SetUserChoseEarlyCmdTerminate()
+      PathGenNext next;
+      while( (next=pGen->VGetNextName(pbuf)) == PathGenNext::item ) {
          MFReplaceProcessFile( pbuf.c_str(), &mrcw );
+         }
+      if( next == PathGenNext::error ) {
+         ErrorDialogBeepf( "%s", pGen->Error().c_str() );
          }
       // Lua event handler GETFOCUS is called by PutFocusOn() and
       // l_hook_handler() calls lua_error() if ExecutionHaltRequested() is set
@@ -1440,55 +1450,111 @@ void FBOP::InsLineSorted_( PFBUF fb, bool descending, LINE ySkipLeading, stref s
    fb->InsLineRaw( yMin, src );  // note RAW insert
    }
 
-STATIC_FXN void InsFnm( PFBUF pFbuf, PCChar fnm, const bool fSorted ) {
-   auto pb( Path::UserName( fnm ) );
-   if( fSorted ) { FBOP::InsLineSortedAscending( pFbuf, 0, pb ); } else { pFbuf->PutLastLineRaw( pb ); }
+STATIC_FXN int CollectWildcardMatches( std::vector<Path::str_t> &output, PCChar pszWildcardString ) { enum { ED=0 }; ED && DBG( "%s '%s'", __func__, pszWildcardString );
+   auto drain = [&output]( PathStrGenerator &generator, bool dropDot ) {
+      Path::str_t match;
+      PathGenNext next;
+      while( (next=generator.VGetNextName(match)) == PathGenNext::item ) {
+         if( !dropDot || !Path::IsDot(match) ) {
+            output.push_back( Path::UserName(match.c_str()) );
+            }
+         }
+      if( next == PathGenNext::error ) {
+         ErrorDialogBeepf( "%s", generator.Error().c_str() );
+         }
+      return next;
+      };
+
+   CfxQueryPlan plan( pszWildcardString );
+   if( !plan.Valid() ) {
+      ErrorDialogBeepf( "Invalid wildcard query: %s", plan.Error().c_str() );
+      return -1;
+      }
+
+   Path::str_t concreteSpec;
+   FileQueryNext planNext;
+   while( (planNext=plan.Next(concreteSpec)) == FileQueryNext::item ) {
+      const auto recursive( !concreteSpec.empty() && concreteSpec.back() == '|' );
+      if( !recursive ) {
+         WildcardFilenameGenerator matches( __func__, concreteSpec.c_str(), FILES_AND_DIRS );
+         if( drain(matches, true) != PathGenNext::end ) {
+            return -1;
+            }
+         continue;
+      }
+
+      concreteSpec.pop_back();
+      const auto separator( concreteSpec.find_last_of(DIRSEP_SRCH_STR) );
+      const auto nameOffset( separator == Path::str_t::npos ? 0 : separator + 1 );
+      const Path::str_t searchKey( concreteSpec, nameOffset );
+      Path::str_t root( concreteSpec, 0, nameOffset );
+      if( root.empty() ) {
+         root = ".";
+         }
+                                                                     ED && DBG( "searchKey='%s'", searchKey.c_str() );
+                                                                     ED && DBG( "root='%s'", root.c_str() );
+      DirListGenerator directories( __func__, root.c_str() );
+      Path::str_t directory;
+      PathGenNext directoryNext;
+      while( (directoryNext=directories.VGetNextName(directory)) == PathGenNext::item ) {
+         if( !directory.empty() && !Path::IsDirSepCh(directory.back()) ) {
+            directory.push_back( DIRSEP_CH );
+            }
+         directory.append( searchKey );
+         WildcardFilenameGenerator matches( __func__, directory.c_str(), ONLY_FILES );
+         if( drain(matches, false) != PathGenNext::end ) {
+            return -1;
+            }
+         }
+      if( directoryNext != PathGenNext::end ) {
+         if( directoryNext == PathGenNext::error ) {
+            ErrorDialogBeepf( "%s", directories.Error().c_str() );
+            }
+         return -1;
+         }
+      }
+   if( planNext == FileQueryNext::error ) {
+      ErrorDialogBeepf( "Invalid wildcard query: %s", plan.Error().c_str() );
+      return -1;
+      }
+   return static_cast<int>( output.size() );
    }
 
-int FBOP::ExpandWildcard( PFBUF fb, PCChar pszWildcardString, const bool fSorted ) { enum { ED=0 }; ED && DBG( "%s '%s'", __func__, pszWildcardString );
-   auto rv(0);
-   const PCChar pVbar( strrchr( pszWildcardString, '|' ) );
-   if( pVbar ) {
-      // the wildcard (or plain searchkey) to be applied recursively has been
-      // merged by earlier processing into the full path based on the cwd, as
-      // needed.  We need to recover the searchkey (as a separate string to
-      // supply to the WildcardFilenameGenerator constructor)
-      //
-      pathbuf wcBuf, dirBuf;
-      const auto pStart( Path::StrToPrevPathSepOrNull( pszWildcardString, pVbar ) );
-      if( pStart ) {
-         bcpy( wcBuf , se2sr( pStart+1         , pVbar  ) );
-         bcpy( dirBuf, se2sr( pszWildcardString, pStart ) );
+STATIC_FXN int MaterializeWildcardMatches( PFBUF fb, std::vector<Path::str_t> output, const bool fSorted ) {
+   if( fSorted && fb->LineCount() == 0 ) {
+      const auto lessFilename = []( stref lhs, stref rhs ) {
+         const auto caseFolded( cmpi(lhs, rhs) );
+         return caseFolded != 0 ? caseFolded < 0 : cmp(lhs, rhs) < 0;
+         };
+      std::sort( output.begin(), output.end(), lessFilename );
+      output.erase( std::unique(output.begin(), output.end()), output.end() );
+      for( const auto &name : output ) {
+         fb->PutLastLineRaw( name );
          }
-      else {
-         bcpy( wcBuf , se2sr( pszWildcardString, pVbar ) );
-         bcpy( dirBuf, "." DIRSEP_STR );
-         }                                                           ED && DBG( "wcBuf='%s'" , wcBuf  );
-                                                                     ED && DBG( "dirBuf='%s'", dirBuf );
-      Path::str_t pbuf, fbuf;
-      DirListGenerator dlg( dirBuf );
-      while( dlg.VGetNextName( pbuf ) ) {                            ED && DBG( "pbuf='%s'", pbuf.c_str() );
-         WildcardFilenameGenerator wcg( __func__, FmtStr<_MAX_PATH>( "%s" DIRSEP_STR "%s", pbuf.c_str(), wcBuf ), ONLY_FILES );
-         fbuf.clear();
-         while( wcg.VGetNextName( fbuf ) ) {
-            InsFnm( fb, fbuf.c_str(), fSorted );
-            ++rv;
-            }
-         }
+      return static_cast<int>( output.size() );
       }
-   else {
-      CfxFilenameGenerator wcg( __func__, pszWildcardString, FILES_AND_DIRS );
-      Path::str_t fbuf;
-      while( wcg.VGetNextName( fbuf ) ) {
-         const auto chars( fbuf.length() );  ED && DBG( "wcg=%s", fbuf.c_str() );
-         if( Path::IsDot( fbuf ) ) {
-            continue; // drop the meaningless "." entry:
-            }
-         InsFnm( fb, fbuf.c_str(), fSorted );
-         ++rv;
-         }
+
+   for( const auto &name : output ) {
+      if( fSorted ) { FBOP::InsLineSortedAscending( fb, 0, name ); }
+      else          { fb->PutLastLineRaw( name ); }
       }
-   return rv;
+   return static_cast<int>( output.size() );
+   }
+
+bool FBOP::ReplaceWithExpandedWildcard( PFBUF fb, PCChar pszWildcardString ) {
+   std::vector<Path::str_t> output;
+   if( CollectWildcardMatches(output, pszWildcardString) < 0 ) {
+      return false;
+      }
+   fb->MakeEmpty();
+   MaterializeWildcardMatches( fb, std::move(output), true );
+   return true;
+   }
+
+int FBOP::ExpandWildcard( PFBUF fb, PCChar pszWildcardString, const bool fSorted ) {
+   std::vector<Path::str_t> output;
+   const auto result( CollectWildcardMatches(output, pszWildcardString) );
+   return result < 0 ? result : MaterializeWildcardMatches( fb, std::move(output), fSorted );
    }
 
 //===============================================

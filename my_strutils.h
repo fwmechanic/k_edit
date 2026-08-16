@@ -578,39 +578,4 @@ public:
       }
    };
 
-//--------------------------------------------------------------------------------------------
-
-#define DBG_DiceableString  0
-#if DBG_DiceableString
-#include "my_log.h"
-#endif
-
-class DiceableString {
-   // a heap string containing an ascizz string (an ASCII string with TWO (2) trailing NUL chars)
-protected:
-   malloc_ptr<char[]> d_heapString;
-public:
-   DiceableString( stref src )
-      : d_heapString( Strdup( src, 1 ) ) // tricky: d_heapString is created with 2 trailing NULs
-      {}
-   void DBG() const;
-   virtual ~DiceableString() = default;
-#if DBG_DiceableString
-   PCChar GetNext_( PCChar cur ) const {
-#else
-   PCChar GetNext( PCChar cur ) const {
-#endif
-      if( !cur ) return d_heapString[0] ? d_heapString.get() : nullptr;
-      const auto rv( Eos( cur ) + 1 );
-      return *rv ? rv : nullptr;
-      }
-#if DBG_DiceableString
-   PCChar GetNext( PCChar cur ) const {
-      const auto rv( GetNext_( cur ) );
-      ::DBG( "rv=%s|", rv );
-      return rv;
-      }
-#endif
-   };
-
 //======================================================================================================

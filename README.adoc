@@ -239,7 +239,10 @@ K implements a large number of editor-functions, all of which the user can invok
  ** `arg arg setfile` saves the current buffer (if dirty) to its corresponding disk file (if one exists)
  ** `arg arg arg setfile` saves all dirty buffers to disk
  ** `arg` "name of thing to open" `setfile` opens the "thing"; an "openable thing" is either a filename, a pseudofile name (pseudofile is another name for temporary editor buffer; these typically have <names> containing characters which cannot legally be present in filenames), or a URL (latter is opened in dflt browser).
- ** `arg` "text containing wildcard" `setfile` will open a new "wildcard buffer" containing the names of all files matching the wildcard pattern.  If the "text containing wildcard" ends with a '|' character, the wildcard expansion is recursive.  EX: `arg "*.cpp|" setfile` opens a new buffer containing the names of all the .cpp files found in the cwd and its child trees.
+ ** `arg` "text containing wildcard" `setfile` will open a new "wildcard buffer" containing the names of all files matching the wildcard pattern.  If the "text containing wildcard" ends with a '|' character, the wildcard expansion is recursive.  EX: `arg "*.cpp|" setfile` opens a new buffer containing the names of all the .cpp files found in the cwd and its child trees.  More examples:
+ *** `README.*;docs/*.md` combines the matches from two wildcard specifications; semicolons separate specifications.
+ *** `*.$(c|cc|cpp|h|hpp)|` recursively finds files having any of the listed suffixes; `$(...|...)` supplies alternatives.
+ *** `${PROJECT_ROOT}/src/*.$(c|h)|`, with `PROJECT_ROOT` set to the workspace directory, recursively finds C source and header files beneath its `src` tree.  `$(PROJECT_ROOT)` and `%PROJECT_ROOT%` are alternate environment-variable spellings.
  ** `arg arg` "name of file" `setfile` saves the current buffer to the file named "name of file" (and gives the buffer this name henceforth).
  ** SPECIAL FEATURE: if the file to be opened is a URI, it is passed to the ShellExecute Win32API or Linux `xdg-open` program for opening in an external program (almost always: web browser).
  * `ctrl+c` and `ctrl+v` xfr text between the Win32 (Windows) or X (Linux) Clipboard and the editor's <clipboard> buffer in (hopefully) intuitive ways.

@@ -20,6 +20,8 @@
 
 #include "ed_main.h"
 
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 
 void AssertDialog_( PCChar function, PCChar file, int line ) {
@@ -87,23 +89,11 @@ Path::str_t Path::Absolutize( PCChar pszFilename ) {  enum { SD = 0 };
 
 #include <glob.h>
 
-std::vector<std::string> glob( const std::string& pat ) { // http://stackoverflow.com/questions/8401777/simple-glob-in-c-on-unix-system
-   using namespace std;
-   glob_t glob_result;
-   glob( pat.c_str(), GLOB_TILDE_CHECK | GLOB_MARK | GLOB_PERIOD, nullptr, &glob_result );
-   vector<string> ret;
-   for( auto i=0u ; i < glob_result.gl_pathc ; ++i ) {
-      ret.push_back( string( glob_result.gl_pathv[i] ) );
-      }
-   globfree( &glob_result );
-   return ret;
-   }
-
 STIL bool KeepMatch_( const WildCardMatchMode want, const struct stat &sbuf, stref name ) {
    const auto fFileOk( ToBOOL(want & ONLY_FILES) );
    const auto fDirOk ( ToBOOL(want & ONLY_DIRS ) );
-   const auto fIsDir ( ToBOOL(sbuf.st_mode & S_IFDIR) );
-   const auto fIsFile( !fIsDir && (sbuf.st_mode & (S_IFREG | S_IFLNK)) );
+   const auto fIsDir ( FileMode::IsDir(sbuf.st_mode) );
+   const auto fIsFile( FileMode::IsFile(sbuf.st_mode) );
 
    if( fDirOk && fIsDir ) { return !Path::IsDot( name ); }
    return fFileOk && fIsFile;
@@ -112,7 +102,11 @@ STIL bool KeepMatch_( const WildCardMatchMode want, const struct stat &sbuf, str
 bool DirMatches::KeepMatch() {
    const auto name( (*d_globsIt).c_str() );
    if( stat( name, &d_sbuf ) != 0 ) {
+      const auto errorCode( errno );
       0 && DBG( "stat FAILED: '%s'", name );
+      if( errorCode != ENOENT ) {
+         d_error = "cannot inspect wildcard match '" + std::string(name) + "': " + std::strerror(errorCode);
+         }
       return false;
       }
 
@@ -130,12 +124,18 @@ bool DirMatches::KeepMatch() {
    }
 
 const Path::str_t DirMatches::GetNext() {
+   if( Failed() ) {
+      return Path::str_t("");
+      }
    if( d_globsIt == d_globs.cend() ) { // already hit no-more-matches condition?
       return Path::str_t("");
       }
    for( ; d_globsIt != d_globs.cend() ; ++d_globsIt ) {
       if( KeepMatch() ) {
          break;
+         }
+      if( Failed() ) {
+         return Path::str_t("");
          }
       }
    if( d_globsIt == d_globs.cend() ) { //         hit no-more-matches condition?
@@ -157,7 +157,20 @@ DirMatches::DirMatches( PCChar pszPrefix, PCChar pszSuffix, WildCardMatchMode wc
    if( fAbsolutize ) {
       d_buf = Path::Absolutize( d_buf.c_str() );
       }
-   d_globs = glob( d_buf ); int ix=0;
+   glob_t globResult{};
+   const auto globRv( ::glob(d_buf.c_str(), GLOB_ERR | GLOB_TILDE_CHECK | GLOB_MARK | GLOB_PERIOD, nullptr, &globResult) );
+   if( globRv == 0 ) {
+      for( size_t ix=0 ; ix < globResult.gl_pathc ; ++ix ) {
+         d_globs.emplace_back( globResult.gl_pathv[ix] );
+         }
+      }
+   else if( globRv != GLOB_NOMATCH ) {
+      PCChar reason( "unknown error" );
+      if( globRv == GLOB_NOSPACE ) { reason = "out of memory"; }
+      if( globRv == GLOB_ABORTED ) { reason = "filesystem read failed"; }
+      d_error = "cannot enumerate wildcard '" + d_buf + "': " + reason;
+      }
+   globfree( &globResult );
    // for( const auto &st : d_globs ) { DBG( "glob[%d] %s", ix++, st.c_str() ); }
    d_globsIt = d_globs.cbegin();
    }

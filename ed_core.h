@@ -1393,6 +1393,7 @@ namespace FBOP { // FBUF Ops: ex-FBUF methods per Effective C++ 3e "Item 23: Pre
    extern void    PrimeRedrawLineRangeAllWin( PCFBUF fb, LINE yMin, LINE yMax );
 
    //************ ExpandWildcard FBUF
+   extern bool    ReplaceWithExpandedWildcard( PFBUF fb, PCChar pszWildcardString );
    extern int     ExpandWildcard(         PFBUF fb, PCChar pszWildcardString, const bool fSorted );
    STIL   int     ExpandWildcardSorted(   PFBUF fb, PCChar pszWildcardString ) { return ExpandWildcard( fb, pszWildcardString, true  );  }
    STIL   int     ExpandWildcardUnsorted( PFBUF fb, PCChar pszWildcardString ) { return ExpandWildcard( fb, pszWildcardString, false );  }

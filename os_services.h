@@ -70,6 +70,11 @@ STIL int SW_CBP()  { if( g_fBpEnabled ) { SW_BP } return 1; }
    typedef struct stat struct_stat;
    STIL int func_stat( const char *path, struct_stat *buf ) { return stat( path, buf ); }
    STIL int func_fstat( int fd, struct_stat *buf )          { return fstat( fd, buf ); }
+   namespace FileMode {
+      STIL bool IsDir( mode_t mode )  { return S_ISDIR(mode); }
+      STIL bool IsFile( mode_t mode ) { return S_ISREG(mode); }
+      STIL bool Exists( mode_t mode ) { return IsFile(mode) || IsDir(mode); }
+      }
 #endif
 
 STIL void SleepMs( int ms ) {
@@ -102,18 +107,18 @@ public:
    bool Exists()     const { return -1 != d_attrs; } // ALWAYS prequalify the remaining accessors with Exists()!
    bool IsReadonly() const { return  ToBOOL(d_attrs & FILE_ATTRIBUTE_READONLY ); }
    bool IsDir()      const { return  ToBOOL(d_attrs & FILE_ATTRIBUTE_DIRECTORY); }
-   bool IsFile()     const { return  ToBOOL(d_attrs & (FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_READONLY)); }
+   bool IsFile()     const { return !IsDir(); }
    private:
    const Win32::DWORD d_attrs;
 #else
       : d_stat_rv( func_stat( pszFileName, &d_stat ) )
       {}
-   bool Exists()     const { return -1 != d_stat_rv && ToBOOL(d_stat.st_mode & (S_IFREG|S_IFDIR) ); } // ALWAYS prequalify the remaining accessors with Exists()!
+   bool Exists()     const { return -1 != d_stat_rv && FileMode::Exists(d_stat.st_mode); } // ALWAYS prequalify the remaining accessors with Exists()!
    bool IsReadonly() const { return false; /* only way to know is to try */ }
-   bool IsDir()      const { return  ToBOOL(d_stat.st_mode & S_IFDIR); }
-   bool IsFile()     const { return  ToBOOL(d_stat.st_mode & S_IFREG); }
+   bool IsDir()      const { return FileMode::IsDir(d_stat.st_mode); }
+   bool IsFile()     const { return FileMode::IsFile(d_stat.st_mode); }
    private:
-   struct_stat d_stat;
+   struct_stat d_stat = {};
    int d_stat_rv; // == -1 means error
 #endif
 
@@ -288,6 +293,7 @@ enum WildCardMatchMode { ONLY_FILES=1, ONLY_DIRS=2, FILES_AND_DIRS=ONLY_FILES | 
 class DirMatches {
    const WildCardMatchMode d_wcMode;
    Path::str_t             d_buf;
+   std::string             d_error;
 
 #if defined(_WIN32)
    size_t                  d_ixDest;
@@ -314,4 +320,6 @@ class DirMatches {
    ~DirMatches();
 
    const Path::str_t GetNext();
+   bool Failed() const { return !d_error.empty(); }
+   const std::string &Error() const { return d_error; }
    };

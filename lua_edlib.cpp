@@ -138,10 +138,13 @@ namespace LExFx { // exported functions
       lua_newtable(L);  // result array
       DirListGenerator dlg( __PRETTY_FUNCTION__ );
       Path::str_t xb;
-      for( int tblIdx=1 ; dlg.VGetNextName( xb ) ; ++tblIdx ) {
+      int tblIdx( 1 );
+      PathGenNext next;
+      while( (next=dlg.VGetNextName(xb)) == PathGenNext::item ) {
          lua_pushstring( L, xb.c_str() );
-         lua_rawseti( L, -2, tblIdx );
+         lua_rawseti( L, -2, tblIdx++ );
          }
+      if( next == PathGenNext::error ) { return luaL_error( L, "%s", dlg.Error().c_str() ); }
       return 1;  // return the table
       }
 

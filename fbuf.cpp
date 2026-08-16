@@ -1255,8 +1255,9 @@ struct DisplayNoiseBlanker {
    };
 
 STATIC_FXN bool FBufRead_Wildcard( PFBUF pFBuf ) {
-   pFBuf->MakeEmpty();
-   FBOP::ExpandWildcardSorted( pFBuf, pFBuf->Name() );
+   if( !FBOP::ReplaceWithExpandedWildcard(pFBuf, pFBuf->Name()) ) {
+      return false;
+      }
    pFBuf->Undo_Reinit();
    pFBuf->UnDirty();
    return true;
@@ -1313,8 +1314,7 @@ bool FBUF::FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently ) {
       }
    d_EolMode = platform_eol;                                   0 && DBG( "%s+ %s'", FUNC, Name() );
    if( FnmIsLogicalWildcard( Namestr() ) ) {                   0 && DBG( "%s+ %s' FnmIsLogicalWildcard", FUNC, Name() );
-      FBufRead_Wildcard( this );
-      return true;
+      return FBufRead_Wildcard( this );
       }
    if( FnmIsPseudo() ) {                                       0 && DBG( "%s+ %s' FnmIsPseudo", FUNC, Name() );
       return ReadPseudoFileOk( this );
