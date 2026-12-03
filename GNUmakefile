@@ -619,6 +619,7 @@ run_file_attribs_unittest: file_attribs_unittest$(EXE_EXT)
 	./file_attribs_unittest$(EXE_EXT)
 
 file_attribs_unittest.o: CXXFLAGS += -Werror
+file_attribs_unittest.o: $(CMDTBL_OUTPUTS)  # includes ed_main.h, which includes the generated cmdtbl.h
 file_attribs_unittest$(EXE_EXT): file_attribs_unittest.o
 	$(LINK.cpp) $^ $(LOADLIBES) $(LDLIBS) -o $@
 
