@@ -107,7 +107,7 @@ STATIC_FXN bool SignalProcessGroup( int pid, int signalNumber ) {
 // solely in getch()'s post-read ERR path).  A process-directed signal can be
 // delivered to ANY thread that does not block it, so we block SIGWINCH in every
 // thread we spawn, leaving the main thread as the sole eligible recipient.  See
-// the KEY_RESIZE handling in kitty_conin.cpp / ncurses_conin.cpp.
+// the KEY_RESIZE handling in kkp_conin.cpp / ncurses_conin.cpp.
 STATIC_FXN void SetSigwinchBlockedInThisThread( bool blocked ) {
    sigset_t set;
    sigemptyset( &set );
