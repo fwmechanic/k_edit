@@ -125,9 +125,10 @@ current code increases completed frees from 121 to 124 and reports zero
 definite, indirect, or possible leaks and zero memory errors.
 
 The optimized (`DBG_BUILD=`) configuration has a pre-existing
-`-Werror=unused-result` failure in `kitty_conin.cpp` (now `kkp_conin.cpp`) on both `master` and this
-branch. With the same temporary diagnostic override, both optimized binaries
-link; the pointer changes introduce no additional heap allocations.
+`-Werror=unused-result` failure in `kkp_conin.cpp` on both `master` and this
+branch (fixed later that day in 7b54b2f). With the same temporary diagnostic
+override, both optimized binaries link; the pointer changes introduce no
+additional heap allocations.
 
 The Windows-only edits also require a MinGW build before merging on that
 platform; no MinGW cross-compiler is installed in the audited environment.
