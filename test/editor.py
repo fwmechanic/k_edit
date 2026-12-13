@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import pty
+import re
 import resource
 import select
 import subprocess
@@ -22,9 +23,9 @@ class EditorTest(unittest.TestCase):
         self.doc.write_bytes(b"original\n")
 
     def edit(self, macro, fault="", target="doc.txt", wait_for=None, respond=None,
-             normal_startup=False):
+             normal_startup=False, home=None):
         # Replacement history and cursor positions persist across invocations.
-        home = tempfile.mkdtemp(dir=self.root)
+        home = home or tempfile.mkdtemp(dir=self.root)
         env = dict(HOME=home, XDG_CACHE_HOME=home,
                    TERM="xterm-256color", PATH="/usr/bin:/bin", K_TEST_FAIL=fault)
         master, slave = pty.openpty()
@@ -77,6 +78,118 @@ class EditorTest(unittest.TestCase):
             self.assertRegex(entries, rf"(?m)^{name} +:")
         self.assertNotRegex(entries, r"(?i)\b(?:windows|win32|shellexecute)\b|ctrl\+break|\.exe\b")
         self.assertNotRegex(entries, r"(?m)^(?:fromwinclip|towinclip|dv|gv|infloop|rare) +:")
+
+    def buffer_bytes(self, edits="", listing="files"):
+        self.edit(f'arg "showfbufdetails:yes" assign {edits} {listing} '
+                  'meta arg arg "info.txt" setfile exit <n <n')
+        lines = (self.root / "info.txt").read_text(encoding="latin1").splitlines()
+        row = next(line for line in lines if "doc.txt " in line)
+        sizes = {key: int(n) for key, n in re.findall(r"(\w+)= *(\d+)", row)}
+        self.assertEqual(sizes["image"], self.doc.stat().st_size)
+        self.assertEqual(sizes["total"], sum(sizes[k] for k in ("image", "index", "edited", "undo")))
+        return sizes
+
+    def test_buffer_bytes(self):
+        initial = self.buffer_bytes(listing='arg "<files>" setfile')
+        self.assertLessEqual(initial["index"], 128)
+        self.assertEqual(initial["edited"], 0)
+        edited = self.buffer_bytes('"X"')
+        self.assertEqual(edited["edited"], 9)
+        self.assertGreater(edited["undo"], initial["undo"])
+        undone = self.buffer_bytes('"X" undo')
+        self.assertEqual(undone["edited"], 0)
+        self.assertEqual(undone["undo"], edited["undo"] + 9)
+        deleted = self.buffer_bytes('"X" ldelete')
+        restored = self.buffer_bytes('"X" ldelete undo')
+        self.assertEqual(deleted["edited"], 0)
+        self.assertEqual(restored["edited"], 9)
+        self.assertEqual(deleted["undo"], restored["undo"] + 9)
+        self.assertEqual(deleted, self.buffer_bytes('"X" ldelete undo redo'))
+
+    def test_index_growth_and_shrink(self):
+        self.doc.write_bytes(b"")
+        self.assertGreater(self.buffer_bytes()["index"], 0)
+        # Short initial sample followed by much longer lines overestimates capacity.
+        data = b"\n" * 509 + (b"x" * 200 + b"\n") * 120
+        self.doc.write_bytes(data)
+        self.assertLessEqual(self.buffer_bytes()["index"], 680 * 16)
+        self.edit('endfile up begline "Y" arg arg setfile exit')
+        self.assertEqual(self.doc.read_bytes(), data[:-201] + b"Y" + data[-201:])
+
+    def save_after_external_change(self, command, change):
+        def change_then_save():
+            change()
+            return b"\x1b[20~"  # F9
+
+        self.edit(f'arg "attempt:={command}" assign arg "attempt:f9" assign '
+                  '"X" arg "ready to save" message',
+                  wait_for=b"ready to save", respond=change_then_save)
+
+    def test_decline_external_change(self):
+        # Same size, same whole second, different fraction of a second.
+        second = 1700000000 * 10**9
+
+        def change():
+            self.doc.write_bytes(b"external\n")
+            os.utime(self.doc, ns=(second, second + 500000000))
+
+        for save in ("arg arg setfile", "saveall", "exit <n <y", "exit <y"):
+            with self.subTest(save=save):
+                self.doc.write_bytes(b"original\n")
+                os.utime(self.doc, ns=(second, second))
+                self.save_after_external_change(f"{save} <n dirty -> exit <n <n", change)
+                self.assertEqual(self.doc.read_bytes(), b"external\n")
+                self.assertFalse((self.root / ".kbackup").exists())
+
+    def test_replaced_file_and_retry(self):
+        def replace():
+            other = self.root / "other"
+            other.write_bytes(b"external\n")
+            stamp = self.doc.stat().st_mtime_ns
+            os.utime(other, ns=(stamp, stamp))
+            other.replace(self.doc)
+
+        # With no Lua menu the refresh is declined. Saving still needs consent.
+        self.save_after_external_change("sync arg arg setfile <n +> dirty -> "
+                                        "arg arg setfile <y -> exit", replace)
+        self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
+        self.assertEqual([p.read_bytes() for p in (self.root / ".kbackup").iterdir()], [b"external\n"])
+
+    def test_deleted_file_and_retry(self):
+        self.save_after_external_change("saveall <n +> dirty -> saveall <y -> exit", self.doc.unlink)
+        self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
+
+    def test_exit_with_concurrently_updated_search_history(self):
+        home = Path(tempfile.mkdtemp(dir=self.root))
+        self.edit("exit", normal_startup=True, home=home)
+        state = next(home.rglob("k.tmp")).with_suffix(".lua")
+        newer = b"<search-keys> 1\nanother session\n"
+
+        def update_then_exit():
+            state.write_bytes(newer)
+            return b"\x1b[20~"
+
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    state.write_bytes(b"<search-keys> 0\n")
+                else:
+                    state.unlink(missing_ok=True)
+                self.edit('arg "exit:f9" assign arg "ready to exit" message',
+                          normal_startup=True, home=home, wait_for=b"ready to exit",
+                          respond=update_then_exit)
+                self.assertEqual(state.read_bytes(), newer)
+        # An ordinary exit must still persist this session's changes.
+        self.edit('arg "orig" psearch exit', normal_startup=True, home=home)
+        self.assertIn(b"\norig\n", state.read_bytes())
+
+    def test_change_while_saving(self):
+        backup = self.doc.with_suffix(".bak")
+        backup.write_bytes(b"previous backup\n")
+        self.edit('arg "backup:bak" assign "X" arg arg setfile +> dirty -> exit <n <n',
+                  "concurrent-write")
+        self.assertEqual(self.doc.read_bytes(), b"external edit\n")
+        self.assertEqual(backup.read_bytes(), b"previous backup\n")
 
     def test_undo_across_equal_size_and_timestamp_saves(self):
         self.doc.write_bytes(b"foo\n")

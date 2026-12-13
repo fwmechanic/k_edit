@@ -51,6 +51,13 @@ STATIC_FXN int lh_rtnStr( lua_State *L, PCChar src ) {
    return 1;
    }
 
+// Lua compares these opaque version strings byte for byte. Avoid struct padding.
+STATIC_FXN int lh_fileVersion( lua_State *L, const FileStat &st ) {
+   const uint64_t fields[] = { uint64_t(st.d_ModifyTime), st.d_mtimeNsec,
+      uint64_t(st.d_Filesize), st.d_device, st.d_fileId, uint64_t(st.d_mode) };
+   R_lstr( PCChar(fields), sizeof(fields) );
+   }
+
 namespace LExFx { // exported functions
    STATIC_FXN int HideCursor( lua_State *L )   { ::HideCursor()  ; RZ; }
    STATIC_FXN int UnhideCursor( lua_State *L ) { ::UnhideCursor(); RZ; }
@@ -156,8 +163,7 @@ namespace LExFx { // exported functions
    STATIC_FXN int MarkDefineAtCurPos( lua_State *L )    { ::MarkDefineAtCurPos( S_(1) ); RZ; }
    STATIC_FXN int MarkGoto( lua_State *L )              { R_bool( ::MarkGoto( S_(1) ) ); }
    STATIC_FXN int ModifyTimeOfDiskFile( lua_State *L )  {
-      const auto fstat_( GetFileStat( S_(1) ) );
-      R_lstr( PCChar(&fstat_), sizeof(fstat_) );
+      return lh_fileVersion( L, GetFileStat( S_(1) ) );
       }
 
    STATIC_FXN int valueof( lua_State *L )     {  0 && ::DBG( "%s: '%s'", __func__, S_(1) );
@@ -438,6 +444,7 @@ namespace LFBUF {
    STATIC_FXN int ToglNoEdit( lua_State *L )               { thisPF()->ToglNoEdit()                                       ; RZ; }
    STATIC_FXN int UnDirty( lua_State *L )                  { thisPF()->UnDirty()                                          ; RZ; }
    STATIC_FXN int WriteToDisk( lua_State *L )              { thisPF()->WriteToDisk( So0_(2) )                             ; RZ; }
+   STATIC_FXN int WriteIfUnchanged( lua_State *L )         { R_bool( thisPF()->WriteToDisk( nullptr, FBUF::SaveMode::IfUnchanged ) ); }
    STATIC_FXN int cat( lua_State *L )                      { thisPF()->cat( S_(2) )                                       ; RZ; }
    STATIC_FXN int SetEntabOk( lua_State *L )               { R_bool(      thisPF()->SetEntabOk( I_(2) )         ); }
    STATIC_FXN int RefreshFailedShowError( lua_State *L )   { R_bool( 0 != thisPF()->RefreshFailedShowError()    ); }
@@ -468,8 +475,7 @@ namespace LFBUF {
    STATIC_FXN int LastLine( lua_State *L )                 { R_int(       thisPF()->LastLine()+1                ); }
    STATIC_FXN int TabWidth( lua_State *L )                 { R_int(       thisPF()->TabWidth()                  ); }
    STATIC_FXN int ModifyTimeOfDiskFile( lua_State *L )     {
-                                     const auto fstat_( thisPF()->GetLastFileStat() );
-                                     R_lstr( PCChar(&fstat_), sizeof(fstat_) );
+                                     return lh_fileVersion( L, thisPF()->GetLastFileStat() );
                                    }
    STATIC_FXN int Name( lua_State *L )                     { R_str(       thisPF()->Name()                      ); }
    STATIC_FXN int DelLine( lua_State *L )                  { const LINE L1( I_(2)-1 ); thisPF()->DelLines( L1, Io_( 3, L1+1)-1 ); RZ; }
@@ -902,6 +908,7 @@ STATIC_FXN void l_register_FBUF_object( lua_State *L ) {
       LUA_FUNC_I(DelLine)
       LUA_FUNC_I(DiscardTrailSpcs)
       LUA_FUNC_I(WriteToDisk)
+      LUA_FUNC_I(WriteIfUnchanged)
       LUA_FUNC_I(ExpandWildcardSorted  )
       LUA_FUNC_I(ExpandWildcardUnsorted)
       LUA_FUNC_I(FTypeNmEq)

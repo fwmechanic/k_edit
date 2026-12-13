@@ -102,6 +102,7 @@ public:
    StagedFile( const StagedFile & ) = delete;
    StagedFile &operator=( const StagedFile & ) = delete;
    int fd() const { return d_fd; }
+   PCChar path() const { return d_path.c_str(); }
    [[nodiscard]] bool Finish();
    [[nodiscard]] bool Publish( PCChar destination, ExistingFile policy=ExistingFile::Replace );
    };

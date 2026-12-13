@@ -259,7 +259,7 @@ void SwitblInit() {
    addswi( "realtabs"       , fc.SWIi_bv( g_fRealtabs         ) _AHELP( "see online help" ) );
    addswi( "replacecase"    , fc.SWIi_bv( g_fReplaceCase      ) _AHELP( "replace operations are case sensitive (yes) or insensitive (no)" ) );
    addswi( "rmargin"        , fc.SWIi_iv( g_iRmargin          ) _AHELP( "see online help" ) );
-   addswi( "showfbufdetails", fc.SWIi_bv( g_fShowFbufDetails  ) _AHELP( "show FBUF status details in <winN> sysbufs" ) );
+   addswi( "showfbufdetails", fc.SWIi_bv( g_fShowFbufDetails  ) _AHELP( "show buffer status and memory usage in bytes in <files> and <winN>" ) );
    addswi( "softcr"         , fc.SWIi_bv( g_fSoftCr           ) _AHELP( "see online help" ) );
    addswi( "tabalign"       , fc.SWIi_bv( g_fTabAlign         ) _AHELP( "within tab fields, cursor can be positioned (yes) only on tab char (no) in any column" ) );
    addswi( "tabdisp"        , fc.SWI_chdisp( g_chTabDisp        ) _AHELP( "the numeric ASCII code of the character used to display tab characters; if 0, the space character is used" ) );

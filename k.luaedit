@@ -1503,6 +1503,8 @@ do --- event handler registration and invocation
       end
 end
 
+local historyVersion
+
 do
    -- [[
 
@@ -1539,7 +1541,11 @@ do
    local function WriteStatusFile()
       local savelist = { ["<search-keys>"] = { maxlines = 100 } }
       local fnm = StateFilename( "lua" )
-      -- print( "StateFilename = "..fnm )
+      -- Keep the startup version even if a later sync reloaded this buffer.
+      if historyVersion ~= ModifyTimeOfDiskFile( fnm ) then
+         print( "Search history changed in another session, skipping "..fnm )
+         return
+         end
       local fbDest = FBUF.new_empty_may_create( fnm )
       fbDest:SetBackupMode_Bak()
       for fnm,attribs in pairs(savelist) do
@@ -1556,7 +1562,12 @@ do
             end
          end
 
-      fbDest:WriteToDisk( fbDest:Name() )
+      -- Another K instance may have saved its search history during this session.
+      if fbDest:WriteIfUnchanged() then
+         historyVersion = fbDest:ModifyTimeOfDiskFile()
+      else
+         print( "Could not save search history to "..fnm )
+         end
       end
 
    AddEdFxn{ name = "wrst", NOARG = WriteStatusFile, help = "write status file", attr = NOARG, key = "" }
@@ -1567,6 +1578,7 @@ end
 local function RecoverStatusFile()  -- ******  CAREFUL!  This is called every time the editor starts up, to recover content like <search-keys>
    local fnm = StateFilename( "lua" )
    -- print( "StateFilename = "..fnm )
+   historyVersion = ModifyTimeOfDiskFile( fnm )
    local fbs = FBUF.new( fnm )
    if not fbs then printf( "Lua.RecoverStatusFile: file '%s' does not exist", fnm ) return end
    local lNum, last = 1, fbs:LastLine()

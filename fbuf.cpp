@@ -273,51 +273,42 @@ bool ARG::in() { // for debugging CalcIndent
 #endif
 
 bool FileStat::Refresh( int fd ) {
-   // const auto fbytes( fio::SeekEoF( fh ) );
-   struct_stat stat_buf;
-   if( 0 != func_fstat( fd, &stat_buf ) ) {
-      d_ModifyTime = 0;
-      d_Filesize   = 0;
-      d_mode       = 0;
+   struct_stat st;
+   *this = {};
+   if( func_fstat( fd, &st ) != 0 ) { return false; }
+#if defined(_WIN32)
+   Win32::BY_HANDLE_FILE_INFORMATION info;
+   const auto handle( reinterpret_cast<Win32::HANDLE>( _get_osfhandle(fd) ) );
+   if( !Win32::GetFileInformationByHandle( handle, &info ) ) {
+      errno = EIO;
       return false;
       }
-   else {
-      d_ModifyTime = stat_buf.st_mtime;
-      d_Filesize   = stat_buf.st_size;
-      d_mode       = stat_buf.st_mode;
-      return true;
-      }
+   const auto &ft( info.ftLastWriteTime );
+   const uint64_t ticks( (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime );
+   d_mtimeNsec = (ticks % 10000000) * 100;
+   d_device = info.dwVolumeSerialNumber;
+   d_fileId = (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+#else
+   d_mtimeNsec = st.st_mtim.tv_nsec;
+   d_device = st.st_dev;
+   d_fileId = st.st_ino;
+#endif
+   d_ModifyTime = st.st_mtime;
+   d_Filesize = st.st_size;
+   d_mode = st.st_mode;
+   return true;
    }
 
-FileStat GetFileStat( PCChar pszFilename ) { enum { SD=0 };
+FileStat GetFileStat( PCChar filename ) {
    FileStat rv;
-   // Why is the file size reported incorrectly for files that are still being written to?
-   // http://blogs.msdn.com/b/oldnewthing/archive/2011/12/26/10251026.aspx
-   // this DOES read return a changing file size for a file being actively written, HOWEVER
-   int fh;  // this does not affect st_mtime value returned by stat, though it does cause st_size to change
-   if( !fio::OpenFileFailed( &fh, pszFilename, false ) ) {
-      const auto fbytes( fio::SeekEoF( fh ) );
-      rv.Refresh( fh );
-      fio::Close( fh );                      SD && DBG("%s: %" WL( PR__i64 "u", "jd" ) " bytes", pszFilename, fbytes );
+   int fd;
+   if( !fio::OpenFileFailed( &fd, filename, false ) ) {
+      rv.Refresh( fd );
+      const auto error( errno );
+      fio::Close( fd );
+      errno = error;
       }
    return rv;
-   }
-
-FBUF::DiskFileVsFbufStatus FBUF::checkDiskFileStatus() const {
-   using enum DiskFileVsFbufStatus;
-   if( !FnmIsDiskWritable() )          { return DISKFILE_SAME_AS_FBUF; }
-   const auto pName( Name() );
-   if( HasWildcard( pName ) )          { return DISKFILE_SAME_AS_FBUF; }
-   const auto diskm( GetFileStat( pName ) );
-   if( diskm.none() )                  { return DISKFILE_NO_EXIST; }
-   const auto s1_v_s2( cmp( diskm, d_LastFileStat ) );
-   if( s1_v_s2 > 0 )                   { return DISKFILE_NEWERTHAN_FBUF; }
-   if( s1_v_s2 < 0 )                   { return DISKFILE_OLDERTHAN_FBUF; }
-                                         return DISKFILE_SAME_AS_FBUF;
-   }
-
-void FBUF::SetLastFileStatFromDisk() {
-   d_LastFileStat = GetFileStat( Name() );
    }
 
 #ifdef fn_su
@@ -329,46 +320,31 @@ bool ARG::silentUpdate() {
 #endif
 
 bool FBUF::UpdateFromDisk( bool fPromptBeforeRefreshing ) { // Returns true iff file changed, false if not
-   auto why( "newer" );
-   switch( checkDiskFileStatus() ) {
-    using enum DiskFileVsFbufStatus;
-    default:                      return false;
-    case DISKFILE_SAME_AS_FBUF:   return false;
-    case DISKFILE_NO_EXIST:       return Msg( "File has been deleted" );
-
-    case DISKFILE_OLDERTHAN_FBUF:
-         why = "older"; // EX: did a 'ct unco', restoring an old file version underneath us
-         ATTR_FALLTHRU;
-
-    case DISKFILE_NEWERTHAN_FBUF:            0 && DBG( "trying update" );
-         if(    fPromptBeforeRefreshing
-             #ifdef fn_su
-             && !SilentUpdateMode()
-             #endif
-          // && DBG( "confirming" )
-             && !ConIO::Confirm( Sprintf2xBuf( "%s has been changed DiskFile %s than buffer: Refresh? ", Name(), why ) )
-           )
-            {                                0 && DBG( "not confirmed" );
-            SetLastFileStatFromDisk();
-            return false;
-            }
-         {
-         const bool hadFtype( GetFTypeSettings() );
-         if( ReadDiskFileNoCreateFailed() ) {
-            return false;
-            }
-         if( hadFtype ) {
-            SetFType();  // reverse ForgetFType() <- MakeEmpty() <- FBufReadOk() <- ReadDiskFileNoCreateFailed()
-            }
-         }
-       #ifdef fn_su
-         if( SilentUpdateMode() ) {
-            Msg( "%s Silently Updated from %s diskfile", Name(), why );
-            }
-       #endif
-         DispNeedsRedrawTotal();
-         return true;
-    }
+   if( !FnmIsDiskWritable() || HasWildcard( Name() ) ) { return false; }
+   const auto disk( GetFileStat( Name() ) );
+   if( disk.none() ) {
+      return errno == ENOENT ? Msg( "File has been deleted" )
+                             : Msg( "Cannot inspect %s - %s", Name(), strerror(errno) );
+      }
+   if( disk == d_LastFileStat ) { return false; }
+   if( fPromptBeforeRefreshing
+    #ifdef fn_su
+       && !SilentUpdateMode()
+    #endif
+       && !ConIO::Confirm( Sprintf2xBuf( "%s changed on disk. Refresh? ", Name() ) ) ) {
+      // Suppress repeated refresh prompts, but keep the save conflict pending.
+      d_LastFileStat = disk;
+      d_declinedRefresh = true;
+      return false;
+      }
+   const bool hadFtype( GetFTypeSettings() );
+   if( ReadDiskFileNoCreateFailed() ) { return false; }
+   if( hadFtype ) { SetFType(); }
+#ifdef fn_su
+   if( SilentUpdateMode() ) { Msg( "%s silently updated from disk", Name() ); }
+#endif
+   DispNeedsRedrawTotal();
+   return true;
    }
 
 // does NOT work
@@ -620,8 +596,9 @@ bool ARG::sync() {
 //-----------------------------------------------------------------
 
 bool FBUF::SyncWriteIfDirty( int *savedCount ) {
-   SyncNoWrite();
-   if( !IsDirty() || !FnmIsDiskWritable() ) { return true; }
+   // Dirty buffers go through the same overwrite decision as a direct save.
+   if( !IsDirty() ) { SyncNoWrite(); return true; }
+   if( !FnmIsDiskWritable() ) { return true; }
    if( !WriteToDisk() ) { return false; }
    if( savedCount ) { ++*savedCount; }
    return true;
@@ -1353,7 +1330,8 @@ bool FBUF::FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently ) {
    rdNoiseOpen();
    DisplayNoiseBlanker dblank;
    int hFile;
-   if( fio::OpenFileFailed( &hFile, Name(), false ) ) {
+   const bool creating( fio::OpenFileFailed( &hFile, Name(), false ) );
+   if( creating ) {
       if( errno != ENOENT ) {
          return Msg( "Cannot open %s - %s", Name(), strerror( errno ) );
          }
@@ -1371,6 +1349,14 @@ bool FBUF::FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently ) {
          return Msg( "Cannot create %s - %s", Name(), strerror( errno ) );
          }
       VERBOSE_READ && DBG( "FRd: created newfile '%s'", Name() );
+      }
+   // Record the version we actually opened, even if the path changes during the read.
+   FileStat loaded;
+   if( !loaded.Refresh( hFile ) ) {
+      fio::Close( hFile );
+      return Msg( "Cannot inspect %s", Name() );
+      }
+   if( creating && !loaded.d_Filesize ) {
       PutLineRaw( 0, "" );
       }
    else {
@@ -1421,7 +1407,8 @@ bool FBUF::FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently ) {
       SetDiskRW();
       }
   #endif
-   SetLastFileStatFromDisk();
+   d_LastFileStat = loaded;
+   d_declinedRefresh = false;
    0 && VERBOSE_READ && DBG( "FRd- OK" );
    return true;
    }
@@ -1477,10 +1464,26 @@ STATIC_FXN bool backupOldDiskFile( PCChar fnmToBkup, int backupMode, PCChar buff
 
 STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, int fd, PCChar destination, Eol_t eol );
 
-bool FBUF::write_to_disk( PCChar destFileNm ) {
+// Only ENOENT means we can safely attempt a no-replace create.
+STATIC_FXN bool InspectSaveTarget( PCChar filename, FileStat &target ) {
+   target = GetFileStat( filename );
+   if( !target.none() || errno == ENOENT ) { return true; }
+   return Msg( "Cannot inspect %s - %s", filename, strerror(errno) );
+   }
+
+bool FBUF::write_to_disk( PCChar destFileNm, const FileStat &expected, SaveMode saveMode ) {
+   if( NameMatch( destFileNm ) && (d_declinedRefresh || expected != d_LastFileStat) ) {
+      if( saveMode == SaveMode::IfUnchanged ) { return false; }
+      const auto prompt = expected.none() ? "File deleted. Recreate %s (Y/N)? "
+                                          : "File changed on disk. Overwrite %s (Y/N)? ";
+      if( chGetCmdPromptResponse( "yn", -1, -1, prompt, destFileNm ) != 'y' ) {
+         return false;
+         }
+      }
   #if defined(_WIN32)
    const FileAttribs dest( destFileNm );
    const bool readonly( dest.Exists() && dest.IsReadonly() );
+   if( readonly && saveMode == SaveMode::IfUnchanged ) { return false; }
    if( readonly && !ConIO::Confirm( Sprintf2xBuf( "File '%s' is readonly; overwrite anyway?", destFileNm ) ) ) {
       return Msg( "'%s' is not writable", destFileNm );
       }
@@ -1499,10 +1502,24 @@ bool FBUF::write_to_disk( PCChar destFileNm ) {
       if( ExecutionHaltRequested() ) { return Msg( "User break writing '%s'", destFileNm ); }
       return Msg( "Cannot write %s - %s", destFileNm, strerror(error) );
       }
-   wrNoiseBak();
-   if( !(FnmIsPseudo() || IsSysPseudo()) &&
-       !backupOldDiskFile( destFileNm, d_backupMode==bkup_USE_SWITCH ? g_iBackupMode : d_backupMode, Name() ) ) {
-      return false;
+   // Capture our own version before publishing. Another writer could replace
+   // the pathname immediately after publication.
+   const auto saved( GetFileStat( output.path() ) );
+   if( saved.none() ) { return Msg( "Cannot inspect temporary file for %s", destFileNm ); }
+   // Check before touching the backup and again after a potentially long copy.
+   const auto unchanged = [&]() {
+      FileStat current;
+      if( !InspectSaveTarget( destFileNm, current ) ) { return false; }
+      if( current != expected || current.d_mode != expected.d_mode ) {
+         return Msg( "File changed while saving %s. Save again to review.", destFileNm );
+         }
+      return true;
+      };
+   if( !unchanged() ) { return false; }
+   const auto backupMode = d_backupMode == bkup_USE_SWITCH ? g_iBackupMode : d_backupMode;
+   if( expected.d_Filesize && backupMode != bkup_NONE && !FnmIsPseudo() && !IsSysPseudo() ) {
+      wrNoiseBak();
+      if( !backupOldDiskFile( destFileNm, backupMode, Name() ) || !unchanged() ) { return false; }
       }
    wrNoiseRenm();
   #if defined(_WIN32)
@@ -1510,7 +1527,7 @@ bool FBUF::write_to_disk( PCChar destFileNm ) {
       return Msg( "Could not make '%s' writable!", destFileNm );
       }
   #endif
-   if( !output.Publish( destFileNm ) ) {
+   if( !output.Publish( destFileNm, expected.none() ? ExistingFile::Keep : ExistingFile::Replace ) ) {
       const auto error( errno );
      #if defined(_WIN32)
       if( readonly && !SetFileAttrsOk( destFileNm, dest.Attrs() ) ) {
@@ -1528,7 +1545,10 @@ bool FBUF::write_to_disk( PCChar destFileNm ) {
    SetDiskRW();
   #endif
    ++d_saveGeneration;
-   UnDirty(); SetLastFileStatFromDisk(); DispNeedsRedrawStatLn();
+   d_LastFileStat = saved;
+   d_declinedRefresh = false;
+   UnDirty();
+   DispNeedsRedrawStatLn();
    return !Msg( "Saved  %s", Name() ); // xtra spc to match Msg( "Saving %s" ... above
    }
 
@@ -1537,7 +1557,7 @@ void FBUF::ChangeName( stref newName ) { 0 && DBG( "%s %" PR_BSR "'", __func__, 
    d_fFnmDiskWritable = ::Path::IsLegalFnm( Name() );
    }
 
-bool FBUF::WriteToDisk( PCChar pszSavename ) {
+bool FBUF::WriteToDisk( PCChar pszSavename, SaveMode mode ) {
    Path::str_t dest;
    if( pszSavename && *pszSavename ) {
       dest = Path::Absolutize( pszSavename );
@@ -1558,15 +1578,26 @@ bool FBUF::WriteToDisk( PCChar pszSavename ) {
    if( IsDir( dest.c_str() ) ) {
       return Msg( "Cannot write '%s'; directory in the way", dest.c_str() );
       }                 VERBOSE_WRITE && DBG( "FWr: A" );
-   const auto saveOk( write_to_disk( dest.c_str() ) );
-   if( 0 ) {
-      struct_stat stat_buf;
-      if(  func_stat( dest.c_str(), &stat_buf ) == -1
-        || stat_buf.st_size == 0
-        ) {
-         ConIO::DbgPopf( "write_to_disk() leaked!  '%s' does NOT exist (or is 0 bytes) on disk !!!", dest.c_str() );
+   FileStat expected;
+   if( !InspectSaveTarget( dest.c_str(), expected ) ) { return false; }
+   PFBUF other = nullptr;
+   if( fFnmChanging ) {
+      if( mode == SaveMode::SaveAs && !ConIO::Confirm( Sprintf2xBuf( "Do you want to save this file as %s ?", dest.c_str() ) ) ) {
+         FlushKeyQueuePrimeScreenRedraw();
+         return false;
+         }
+      other = FindFBufByName( dest );
+      // Only the editor's explicit Save As command can discard a different
+      // buffer. A Lua caller can still hold a reference to that buffer.
+      if( other && mode != SaveMode::SaveAs && mode != SaveMode::SaveAsConfirmed ) {
+         return Msg( "Already open in another buffer: %s", dest.c_str() );
+         }
+      if( other && other->IsDirty() && !ConIO::Confirm( "You are currently editing the new-named file in a different buffer!  Destroy edits?!" ) ) {
+         return false;
          }
       }
+   const auto saveOk( write_to_disk( dest.c_str(), expected, mode ) );
+   if( saveOk && other ) { other->ForciblyRemoveFBuf(); }
    if( saveOk && gp ) { // a FBUF having a GlobalPtr (which by defn WAS a pseudofile) has been saved under a new name?
                         // must create a new FBUF having the old name, and point the GlobalPtr at it
       UnsetGlobalPtr(); // no GlobalPtr associated with 'this' anymore
@@ -1580,25 +1611,10 @@ bool FBUF::SaveToDiskByName( PCChar pszNewName, bool fNeedUserConfirmation ) {
       return Msg( "new filename is empty?" );
       }
    const auto expandedFnm( CompletelyExpandFName_wEnvVars( pszNewName ) );
-   {
-   auto pDupFBuf( FindFBufByName( expandedFnm ) );
-   if( pDupFBuf && pDupFBuf == this ) {
+   if( NameMatch( expandedFnm ) ) {
       return Msg( "current filename and new filename are same; nothing done" );
       }
-   if( fNeedUserConfirmation && !ConIO::Confirm( Sprintf2xBuf( "Do you want to save this file as %s ?", expandedFnm.c_str() ) ) ) {
-      FlushKeyQueuePrimeScreenRedraw();
-      return false;
-      }
-   if( pDupFBuf ) {
-      if( pDupFBuf->IsDirty() && !ConIO::Confirm( "You are currently editing the new-named file in a different buffer!  Destroy edits?!" ) ) {
-         return false;
-         }
-      pDupFBuf = pDupFBuf->ForciblyRemoveFBuf();
-      }
-   }
-   if( !WriteToDisk( expandedFnm.c_str() ) ) { DBG( "%s: WriteToDisk( '%s' -> '%s' ) FAILED?", __func__, Name(), expandedFnm.c_str() );
-      return false;
-      }
+   if( !WriteToDisk( expandedFnm.c_str(), fNeedUserConfirmation ? SaveMode::SaveAs : SaveMode::SaveAsConfirmed ) ) { return false; }
    SetRememberAfterExit();                     0 && DBG( "%s: wrote( '%s' -> '%s' ) OK", __func__, Name(), expandedFnm.c_str() );
    return true;
    }

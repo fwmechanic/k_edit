@@ -33,6 +33,19 @@ int __wrap_fsync( int fd ) {
       return -1;
       }
    if( fail("close") ) { syncedFd = fd; }
+   if( fail("same-mtime") ) {
+      // Set the staged timestamp before K records the version it will publish.
+      struct stat orig;
+      if( stat("doc.txt", &orig) != 0 ) { return -1; }
+      const timespec times[] = { orig.st_atim, orig.st_mtim };
+      if( futimens(fd, times) != 0 ) { return -1; }
+      }
+   if( fail("concurrent-write") ) {
+      const int other = open("doc.txt", O_WRONLY | O_TRUNC);
+      if( other < 0 ) { return -1; }
+      const auto n = __real_write(other, "external edit\n", 14);
+      if( __real_close(other) != 0 || n != 14 ) { return -1; }
+      }
    return __real_fsync(fd);
    }
 
@@ -47,13 +60,6 @@ int __wrap_close( int fd ) {
    }
 
 int __wrap_rename( const char *from, const char *to ) {
-   // Force a timestamp collision regardless of how long the editor took to start.
-   if( fail("same-mtime") && std::strstr(to, "/doc.txt") && !std::strstr(to, "/.kbackup/") ) {
-      struct stat orig;
-      if( stat(to, &orig) != 0 ) { return -1; }
-      const timespec times[] = { orig.st_atim, orig.st_mtim };
-      if( utimensat(AT_FDCWD, from, times, 0) != 0 ) { return -1; }
-      }
    if( fail("rename") && std::strstr(to, "/doc.txt") && !std::strstr(to, "/.kbackup/") ) {
       errno = EACCES;
       return -1;

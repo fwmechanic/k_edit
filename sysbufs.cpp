@@ -240,12 +240,18 @@ struct maxFileInfos {
 STATIC_FXN void ShowAFilesInfo( PFBUF pFout, PFBUF pFBuf, maxFileInfos const &max ) {
    if( g_fShowFbufDetails && (pFBuf->HasLines() || pFBuf->FnmIsPseudo()) ) {
       char entabStr[] = { 'e', char( '0' + pFBuf->Entab() ), 0 };
+      const uint64_t index = uint64_t(pFBuf->LineInfoCapacity()) * sizeof(LineInfo);
+      const auto edited = pFBuf->EditedLineBytes();
+      const auto undo = pFBuf->UndoBytes();
+      const auto total = pFBuf->cbOrigFileImage() + index + edited + undo;
       pFout->FmtLastLine(
+         "%-*s %c%*d L image=%*" PR_FILESIZET " %d%s "
 #if defined(_WIN32)
-         "%-*s %c%*d L %*" PR_FILESIZET " %d%s {%s%s%s%s%s%s}"
+         "{%s%s%s%s%s%s}"
 #else
-         "%-*s %c%*d L %*" PR_FILESIZET " %d%s {%s%s%s%s%s}"
+         "{%s%s%s%s%s}"
 #endif
+         " index=%" PRIu64 " edited=%" PRIu64 " undo=%" PRIu64 " total=%" PRIu64 " bytes"
             , max.nmLen, pFBuf->UserName().c_str()
                , pFBuf->IsDirty()         ? '*'       : ' '
                        , max.lineCntLog10, pFBuf->LineCount()
@@ -261,6 +267,7 @@ STATIC_FXN void ShowAFilesInfo( PFBUF pFout, PFBUF pFBuf, maxFileInfos const &ma
                              , pFBuf->IsDiskRO()        ? "DiskRO," : ""
 #endif
                              , pFBuf->EolName()
+                             , index, edited, undo, total
          );
       }
    else {

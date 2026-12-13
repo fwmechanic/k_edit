@@ -70,7 +70,11 @@ STATIC_FXN int openFailed( PCChar pszFileName, int flags, int create_mode ) {
    }
 
 bool fio::OpenFileFailed( int *pfh, PCChar pszFileName, bool fWrAccess, int create_mode ) {
-   const auto fh( openFailed( pszFileName, (fWrAccess ? (O_WRONLY|O_TRUNC) : O_RDONLY) | (create_mode ? O_CREAT : 0), create_mode ) );
+   // Read-side creation follows a missing-file prompt. Never treat a file
+   // created by another writer in the meantime as an empty new buffer.
+   int flags = fWrAccess ? O_WRONLY | O_TRUNC : O_RDONLY;
+   if( create_mode ) { flags |= fWrAccess ? O_CREAT : O_CREAT | O_EXCL; }
+   const auto fh( openFailed( pszFileName, flags, create_mode ) );
    if( fh != -1 ) {
       *pfh = fh;
       }

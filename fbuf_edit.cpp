@@ -1424,6 +1424,12 @@ void FBUF::DeleteLines__( LINE firstLine, LINE lastLine, bool fSaveUndoInfo ) { 
    FBufEvent_LineInsDel( firstLine, -yDelta );
    }
 
+uint64_t FBUF::EditedLineBytes() const {
+   uint64_t bytes = 0;
+   for( LINE i=0; i<LineCount(); ++i ) { bytes += d_paLineInfo[i].OwnedBytes(); }
+   return bytes;
+   }
+
 void FBUF::FreeLinesAndUndoInfo() { // purely destructive!
    ++d_contentRevision; // a reload invalidates all borrowed line and capture views
    DestroyMarks();
@@ -1732,8 +1738,9 @@ bool FBUF::ReadDiskFileFailed( int hFile ) {
    d_EolMode = platform_eol;
    enum { DBLI=0 };
    NewScope {
-      const auto initial_sample_lines( d_cbOrigFileImage == 0 ? 1        // alloc dummy so HasLines() will be true, preventing repetitive disk rereads
-                                                              : 508 );   // slightly less than a power of 2
+      // Even an empty file needs a non-null index so HasLines() prevents rereading.
+      const LINE initial_sample_lines = d_cbOrigFileImage == 0 ? 1
+         : std::clamp<size_t>( d_cbOrigFileImage / 32, 8, 508 );
       VERBOSE_READ && DBLI && DBG( "ReadDiskFile LineInfo       0 -> %7d", initial_sample_lines );
       LineInfo *pNewLi;  AllocArrayNZ( pNewLi, initial_sample_lines );
       FreeUp( d_paLineInfo, pNewLi );
@@ -1757,20 +1764,24 @@ bool FBUF::ReadDiskFileFailed( int hFile ) {
             // for 'LineCount()'; these are equivalent since 'curLineNum' hasn't been stored yet.
             const auto abpl_scale( 1.025 );
             const double avgBytesPerLine( std::max( abpl_scale, static_cast<double>(pCurImageBuf - d_pOrigFileImage) / curLineNum ) );
-                  double dNewLineCntEstimate( (d_cbOrigFileImage / avgBytesPerLine) * abpl_scale );
-            if( dNewLineCntEstimate <= LineInfoCapacity() ) {
-                dNewLineCntEstimate = std::max( static_cast<double>(LineInfoCapacity() * 1.125)
-                                              , static_cast<double>(LineInfoCapacity() + FileReadLineHeadSpace)
-                                              );
+            const double dNewLineCntEstimate( (d_cbOrigFileImage / avgBytesPerLine) * abpl_scale );
+            // Don't extrapolate a short run of blank lines to the entire file.
+            const double capacity = LineInfoCapacity();
+            const double next = std::clamp( dNewLineCntEstimate,
+               std::max( capacity * 1.125, capacity + FileReadLineHeadSpace ), capacity * 8 );
+            if( curLineNum == MAX_LINES ) {
+               MakeEmpty();
+               ErrorDialogBeepf( "Too many lines in '%s'", Name() );
+               return true;
                }
-            const auto newLineCntEstimate( static_cast<LINE>(dNewLineCntEstimate) );
+            const LINE newLineCntEstimate = std::min<double>( MAX_LINES, next );
             VERBOSE_READ && DBLI && DBG( "ReadDiskFile LineInfo %7d -> %7d (avg=%4.1f)"
                                        , LineInfoCapacity()
                                        , newLineCntEstimate
                                        , avgBytesPerLine
                                        );
             NewScope {
-               const auto linesToAlloc( std::min( INT_MAX, newLineCntEstimate ) );
+               const auto linesToAlloc( newLineCntEstimate );
                LineInfo *pNewLi;  AllocArrayNZ( pNewLi, linesToAlloc );
                MoveArray( pNewLi, d_paLineInfo, curLineNum );
                FreeUp( d_paLineInfo, pNewLi );
@@ -1852,7 +1863,14 @@ IS_EOL:
         ) {
          d_Entab = ENTAB_1_LEADING_SPCS_TO_TABS;
          }
-      // maybe add a LineInfo shrinker algorithm here?
+      // Trim large overestimates, keeping some room for subsequent inserts.
+      const LINE spare = LineInfoCapacity() - LineCount();
+      const LINE headroom = std::clamp( LineCount() / 8, 4, LineHeadSpace );
+      if( spare > 2 * headroom && spare > LineCount() / 4 ) {
+         const LINE capacity = LineCount() + headroom;
+         ReallocArray( d_paLineInfo, capacity );
+         LineInfoSetCapacity( capacity );
+         }
 #if VERBOSE_READ
       NewScope {
          const auto tmScan( pc.Capture() );

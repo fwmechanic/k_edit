@@ -84,6 +84,8 @@ STATIC_FXN void test_counted_io() {
    assert( fio::WriteOk( fh, expected.data(), expected.size() ) );
    assert( fio::Close( fh ) == 0 );
 
+   // An intervening creator must win even if the editor already asked to create.
+   assert( fio::OpenFileFailed( &fh, filename, false, 0600 ) && errno == EEXIST );
    assert( !fio::OpenFileFailed( &fh, filename, false ) );
    std::vector<unsigned char> actual( expected.size() );
    assert( fio::ReadOk( fh, actual.data(), actual.size() ) );

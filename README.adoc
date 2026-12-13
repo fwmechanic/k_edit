@@ -64,7 +64,7 @@ The K source code distro contains, and K incorporates, by building and static li
  ** *Update 2016/09*: the "Windows 10 Anniversary Update" broke the "scroll wheel" functionality, apparently by changing the default value of the console properties "Use legacy console (requires relaunch)" setting from disabled/unchecked (K scroll-wheel feature works) to enabled/checked (K scroll-wheel feature disabled/broken).
  *** to access this setting (which may be host-global!): right click on the icon in the console window title bar and select Properties, then the Options tab
  *** "relaunch" seems to mean closing and reopening the console window (not rebooting the OS).
- * K has no "virtual memory" mechanism (as M did); files are loaded in toto into RAM; K WILL CRASH if you attempt to open a file that is larger than the biggest malloc'able block available to the K process (now that all OS's default-deploy their x64 variant (and K is buildable as an x64 app) this is practically never a concern).
+ * K reads a whole file into RAM when it first needs the contents. The reader currently rejects files of 4 GiB or more. Smaller files still need enough memory for the file image and line index.
  * K operates on ASCII files; it has no support for Unicode/UTF-8/MBCS/etc. content (it's a text-editor, not a word processor).  I am increasingly entertaining the possibility of adding UTF-8 support.
 
 ## Building
@@ -233,11 +233,13 @@ K implements a large number of editor-functions, all of which the user can invok
  ** switches with current values (and comments regarding effect).
  ** functions with current key assignment (and comments regarding effect).
  ** macros with current definition
+ * Set `showfbufdetails:yes` to see memory use in `<files>` and the current window's `<winN>` list. Each loaded buffer shows its original image size, allocated line index, separately stored line text (`edited`), undo and redo storage (`undo`), and their total in bytes. Lines that still reference the original image count only once. The total excludes allocator overhead and other editor data.
  * `setfile` (`F2`) is very powerful:
  ** `setfile` (w/o `arg`) switches between two most recently viewed files/buffers.
  ** `arg setfile` opens the "openable thing" (see below) whose name starts at the cursor.
  ** `arg arg setfile` saves the current buffer (if dirty) to its corresponding disk file (if one exists)
  ** `arg arg arg setfile` saves all dirty buffers to disk
+ ** If a file changed on disk, K asks before overwriting it. If it was deleted, K asks before recreating it. Answering no leaves your edits in memory. Declining an earlier refresh does not authorize an overwrite. K compares file identity, size, and modification time, and checks again before replacing the file. These checks do not lock the file.
  ** `arg` "name of thing to open" `setfile` opens the "thing"; an "openable thing" is either a filename, a pseudofile name (pseudofile is another name for temporary editor buffer; these typically have <names> containing characters which cannot legally be present in filenames), or a URL (latter is opened in dflt browser).
  ** `arg` "text containing wildcard" `setfile` will open a new "wildcard buffer" containing the names of all files matching the wildcard pattern.  If the "text containing wildcard" ends with a '|' character, the wildcard expansion is recursive.  EX: `arg "*.cpp|" setfile` opens a new buffer containing the names of all the .cpp files found in the cwd and its child trees.  More examples:
  *** `README.*;docs/*.md` combines the matches from two wildcard specifications; semicolons separate specifications.

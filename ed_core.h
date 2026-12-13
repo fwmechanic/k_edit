@@ -380,6 +380,7 @@ public:
    void   FreeContent();
    PCChar GetLineRdOnly()                        const { return d_pLineData; }
    COL    GetLineLen()                           const { return d_iLineLen;  }
+   size_t OwnedBytes() const { return d_storage == Storage::owned ? d_iLineLen : 0; }
    };
 
 //-----------------------------------------------------------------------------
@@ -850,23 +851,21 @@ struct FileStat {
    FilesysTime    d_ModifyTime = 0;
    filesize_t     d_Filesize   = 0;
    int            d_mode       = 0;
+   uint32_t       d_mtimeNsec  = 0;
+   uint64_t       d_device     = 0;
+   uint64_t       d_fileId     = 0;
    bool Refresh( int fd );
    bool none() const { return d_ModifyTime == 0 && d_Filesize == 0 && d_mode == 0; }
    };
 STIL bool operator==(const FileStat& a, const FileStat& b) {
    return a.d_ModifyTime == b.d_ModifyTime
+       && a.d_mtimeNsec  == b.d_mtimeNsec
+       && a.d_device     == b.d_device
+       && a.d_fileId     == b.d_fileId
        && a.d_Filesize   == b.d_Filesize;
    }
 STIL bool operator!=(const FileStat& a, const FileStat& b) {
    return !(a==b);
-   }
-
-STIL int cmp( const FileStat &a, const FileStat &b ) {
-   if( a.d_ModifyTime > b.d_ModifyTime ) return +1;
-   if( a.d_ModifyTime < b.d_ModifyTime ) return -1;
-   if( a.d_Filesize   > b.d_Filesize   ) return +1;
-   if( a.d_Filesize   < b.d_Filesize   ) return -1;
-   return 0;
    }
 
 enum Eol_t { EolLF, EolCRLF };
@@ -1000,6 +999,8 @@ public:
    filesize_t     cbOrigFileImage() const { return d_cbOrigFileImage; }
    void           LineInfoReserve( LINE linesNeeded );
    LINE           LineInfoCapacity() const { return d_naLineInfoElements; }
+   uint64_t       EditedLineBytes() const;
+   uint64_t       UndoBytes() const;
    //************ ImgBuf manipulators (currently used only in CGrepper::WriteOutput)
 public:
    void           ImgBufAlloc(      size_t bufBytes, LINE PreallocLines=400 );
@@ -1168,9 +1169,7 @@ public:
    //************ Diskfile READ
 private:
    FileStat       d_LastFileStat;
-   void           SetLastFileStatFromDisk();
-   enum class DiskFileVsFbufStatus { DISKFILE_NO_EXIST, DISKFILE_NEWERTHAN_FBUF, DISKFILE_SAME_AS_FBUF, DISKFILE_OLDERTHAN_FBUF };
-   DiskFileVsFbufStatus checkDiskFileStatus() const;
+   bool           d_declinedRefresh = false;
    PView          PutFocusOnView();
    void           ResetAllViews();
    bool           FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently );
@@ -1203,9 +1202,12 @@ private:
    //************ Diskfile WRITE
    int            d_backupMode = bkup_USE_SWITCH;
    time_t         d_tmLastWrToDisk = 0; // http://en.wikipedia.org/wiki/Year_2038_problem
-   bool           write_to_disk( PCChar DestFileNm );
 public:
-   bool           WriteToDisk( PCChar pszSavename=nullptr );
+   enum class SaveMode { Normal, SaveAs, SaveAsConfirmed, IfUnchanged };
+private:
+   bool           write_to_disk( PCChar destFileNm, const FileStat &expected, SaveMode mode );
+public:
+   bool           WriteToDisk( PCChar pszSavename=nullptr, SaveMode mode=SaveMode::Normal );
    time_t         get_tmLastWrToDisk() const { return d_tmLastWrToDisk; }
    void           set_tmLastWrToDisk( time_t viewVal ) { if( viewVal > d_tmLastWrToDisk ) { d_tmLastWrToDisk = viewVal; } }
    void           clr_tmLastWrToDisk() { d_tmLastWrToDisk = 0; }

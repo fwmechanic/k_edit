@@ -127,6 +127,7 @@ public:
    EditRec  *d_pUndo; // public cuz clients walk EditRec lists themselves
    void Dbgf() const;
    virtual     ~EditRec() {}
+   virtual uint64_t StorageBytes() const = 0;
    virtual void VUndo()   = 0;
    virtual void VRedo()   = 0;
    virtual void VShow( OutputWriter const &ow, PPChar ppBuf, size_t *pBufBytes, int fIsCur ) const = 0; // for ARG::eds
@@ -177,6 +178,7 @@ public:
       IF_UNDO_REDO_MARKS( d_MarkListHd = updateMarksForLineDeletion_DupMarks( d_pFBuf, lineNum, lineNum ); )
       }
    ~EdOpAltLineContent() { d_li.FreeContent(); }
+   uint64_t StorageBytes() const override { return sizeof(*this) + d_li.OwnedBytes(); }
    void VShow( OutputWriter const &ow, PPChar ppBuf, size_t *pBufBytes, int fIsCur ) const override {
       snprintf_full( ppBuf, pBufBytes, DBG_EDOP( "%03X " ) "Replace Line %3d      "
    #if USE_DBGF_EDOPS
@@ -206,6 +208,7 @@ public:
       {
       }
    // ~EdOpLineRangeInsert() {} // does nothing
+   uint64_t StorageBytes() const override { return sizeof(*this); }
    void VUndo() override {
       d_pFBuf->DeleteLines__ForUndoRedo( d_firstLine, d_firstLine + d_linesInserted - 1 );
       d_pFBuf->SetLineCount( d_LineCount );
@@ -254,6 +257,11 @@ public:
       IF_UNDO_REDO_MARKS( d_MarkListHd = updateMarksForLineDeletion_DupMarks( d_pFBuf, firstLine_, lastLine ); )
       }
    ~EdOpLineRangeDelete();
+   uint64_t StorageBytes() const override {
+      uint64_t bytes = sizeof(*this) + uint64_t(d_linesDeleted) * sizeof(LineInfo);
+      for( LINE i=0; i<d_linesDeleted; ++i ) { bytes += d_paLi[i].OwnedBytes(); }
+      return bytes;
+      }
    void VUndo() override {
       Assert( d_fDeletionApplied );
       d_pFBuf->InsertLines__ForUndoRedo( d_firstLine        , d_linesDeleted );
@@ -352,6 +360,7 @@ public:
       {
       }
    ~EdOpBoundary() {}
+   uint64_t StorageBytes() const override { return sizeof(*this); }
    void VUndo() override {}
    void VRedo() override {}
    void VShow( OutputWriter const &ow, PPChar ppBuf, size_t *pBufBytes, int fIsCur ) const override;
@@ -417,6 +426,13 @@ void DBGEditOp( const EditRec *er ) {
    DBGWriter ow;
    er->VShow( ow, &pBuf, &bufBytes, false );
    ow.VWriteLn( buf );
+   }
+
+// Walk both sides of the current edit only when detailed file information is requested.
+uint64_t FBUF::UndoBytes() const {
+   uint64_t bytes = 0;
+   for( auto er = OldestEdit(); er; er = er->d_pRedo ) { bytes += er->StorageBytes(); }
+   return bytes;
    }
 
 int FBUF::GetUndoCounts( int *pBRTowardUndo, int *pARTowardUndo, int *pBRTowardRedo, int *pARTowardRedo ) const {
