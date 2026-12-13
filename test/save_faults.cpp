@@ -2,6 +2,8 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static bool fail( const char *operation ) {
@@ -45,6 +47,13 @@ int __wrap_close( int fd ) {
    }
 
 int __wrap_rename( const char *from, const char *to ) {
+   // Force a timestamp collision regardless of how long the editor took to start.
+   if( fail("same-mtime") && std::strstr(to, "/doc.txt") && !std::strstr(to, "/.kbackup/") ) {
+      struct stat orig;
+      if( stat(to, &orig) != 0 ) { return -1; }
+      const timespec times[] = { orig.st_atim, orig.st_mtim };
+      if( utimensat(AT_FDCWD, from, times, 0) != 0 ) { return -1; }
+      }
    if( fail("rename") && std::strstr(to, "/doc.txt") && !std::strstr(to, "/.kbackup/") ) {
       errno = EACCES;
       return -1;

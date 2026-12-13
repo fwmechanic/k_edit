@@ -1425,6 +1425,7 @@ void FBUF::DeleteLines__( LINE firstLine, LINE lastLine, bool fSaveUndoInfo ) { 
    }
 
 void FBUF::FreeLinesAndUndoInfo() { // purely destructive!
+   ++d_contentRevision; // a reload invalidates all borrowed line and capture views
    DestroyMarks();
    for( auto iy(0) ; iy < LineCount() ; ++iy ) {
       d_paLineInfo[iy].FreeContent();
@@ -1641,13 +1642,13 @@ bool FBUF::ReadDiskFileFailed( int hFile ) {
       return true;
       }
    fio::SeekBoF( hFile );
-   if( fileBytes > UINT_MAX ) {
-      Msg( "filesize is larger than UINT_MAX" );
+   if( fileBytes > UINT_MAX || fileBytes >= SIZE_MAX ) {
+      Msg( "File too large to read" );
       return true;
       }
    rdNoiseAllc();
    PChar fileBuf;  AllocBytesNZ( fileBuf, fileBytes+1 );
-   fileBuf[fileBytes] = '\0'; // so wcslen works
+   fileBuf[fileBytes] = '\0';
    VERBOSE_READ && DBG( "ReadDiskFile %s: %" WL( PR__i64 "u", "ld" ) "KB buf=[%p..%p)"
                       , Name()
                       , fileBytes/1024
@@ -1688,21 +1689,34 @@ bool FBUF::ReadDiskFileFailed( int hFile ) {
    if( fileBytes >= sizeof(BoM_UTF16) ) {
       if( 0==memcmp( fileBuf, &BoM_UTF16, sizeof(BoM_UTF16) ) ) {
 #ifdef _WIN32
-         // adapted from http://stackoverflow.com/questions/3082620/convert-utf-16-to-utf-8
-         Win32::LPCWSTR pszTextUTF16( reinterpret_cast<Win32::LPCWSTR>( fileBuf + sizeof(BoM_UTF16) ) );
-         const auto utf16len( wcslen(pszTextUTF16) );
-         const auto cp(
-            //CP_UTF8   // if we could display UTF8, this would be the correct choice
-              CP_OEMCP  // but we can't (and may never), so this is the safest choice
-            );
-         const auto utf8len( Win32::WideCharToMultiByte( cp, 0, pszTextUTF16, utf16len, nullptr, 0, nullptr, nullptr ) ); // note this returns an int (even in x64)
-         0 && DBG( "reading UTF-16 file \"%s\": fileBytes=%" PR__i64 "u, utf16len=%" PR_SIZET ", utf8len=%d", Name(), fileBytes, utf16len, utf8len );
-         PChar utf16buf;  AllocBytesNZ( utf16buf, utf16len+1 );
-         utf16buf[utf16len] = '\0';
-         Win32::WideCharToMultiByte( cp, 0, pszTextUTF16, utf16len, utf16buf, utf8len, nullptr, nullptr );
-         // adjust external state accordingly
-         FreeUp( fileBuf, utf16buf );
-         fileBytes = utf8len;
+         static_assert( sizeof(wchar_t) == sizeof(BoM_UTF16) );
+         const auto bytes( static_cast<size_t>(fileBytes) - sizeof(BoM_UTF16) );
+         if( bytes % sizeof(wchar_t) != 0 ) {
+            Free0( fileBuf );
+            ErrorDialogBeepf( "Incomplete UTF-16 code unit in '%s'", Name() );
+            return true;
+            }
+         // The UINT_MAX file limit bounds this count to INT_MAX. The file
+         // has no required terminator, and embedded NULs are part of the input.
+         const auto units( static_cast<int>(bytes / sizeof(wchar_t)) );
+         const auto text( reinterpret_cast<Win32::LPCWSTR>( fileBuf + sizeof(BoM_UTF16) ) );
+         auto convert = [&]( PChar dest, int capacity ) {
+            return Win32::WideCharToMultiByte( CP_OEMCP, 0, text, units, dest, capacity, nullptr, nullptr );
+            };
+         const int outputBytes( units ? convert( nullptr, 0 ) : 0 );
+         PChar converted = nullptr;
+         if( outputBytes > 0 ) {
+            AllocBytesNZ( converted, static_cast<size_t>(outputBytes) + 1 );
+            }
+         if( units && (!outputBytes || convert( converted, outputBytes ) != outputBytes) ) {
+            Free0( converted );
+            Free0( fileBuf );
+            ErrorDialogBeepf( "Cannot convert UTF-16 file '%s'", Name() );
+            return true;
+            }
+         if( converted ) { FreeUp( fileBuf, converted ); }
+         fileBytes = outputBytes;
+         fileBuf[fileBytes] = '\0';
 #endif
          }
       }

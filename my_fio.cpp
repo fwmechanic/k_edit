@@ -42,6 +42,9 @@ STATIC_FXN int openFailed( PCChar pszFileName, int flags, int create_mode ) {
    create_mode &= 0777;  // mask bits extraneous to our use (e.g. from stat st_mode)
 #if defined(_WIN32)
    flags |= O_BINARY;
+#else
+   // A FIFO can block in open before we get a chance to check its type.
+   flags |= O_NONBLOCK | O_NOCTTY;
 #endif
    const auto fh( WL( _sopen, open )( pszFileName, flags
 #if defined(_WIN32)
@@ -53,9 +56,14 @@ STATIC_FXN int openFailed( PCChar pszFileName, int flags, int create_mode ) {
       return fh;
       }
    0 && DBG( "%s [%d] %c mode=%03o '%s'", __func__, fh, (flags&(O_WRONLY|O_RDWR))?'W':'w', create_mode, pszFileName );
+   // A successful exclusive create already guarantees a new regular file.
+   if( (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) ) { return fh; }
    struct_stat stat;
-   if( func_fstat( fh, &stat ) == 0 && 0 == (stat.st_mode & WL( _S_IFREG, S_IFREG ) ) ) {
+   const bool statOk( func_fstat( fh, &stat ) == 0 );
+   if( !statOk || WL( (stat.st_mode & _S_IFMT) != _S_IFREG, !FileMode::IsFile(stat.st_mode) ) ) {
+      const int error( statOk ? EINVAL : errno );
       WL( _close, close )( fh );
+      errno = error;
       return -1;
       }
    return fh;
@@ -107,16 +115,33 @@ bool fio::WriteOk( int fh, PCVoid pBuffer, size_t bytes ) {
 
 //-----------------
 
-STATIC_FXN bool ReplaceFileOk( PCChar source, PCChar destination ) {
+STATIC_FXN bool MoveFileOk( PCChar source, PCChar destination, ExistingFile policy ) {
 #if defined(_WIN32)
-   if( Win32::MoveFileExA( source, destination, MOVEFILE_REPLACE_EXISTING ) ) {
+   if( Win32::MoveFileExA( source, destination, policy == ExistingFile::Replace ? MOVEFILE_REPLACE_EXISTING : 0 ) ) {
       return true;
       }
-   const std::error_code error( Win32::GetLastError(), std::system_category() );
+   const auto code( Win32::GetLastError() );
+   if( code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS ) {
+      errno = EEXIST;
+      return false;
+      }
+   const std::error_code error( code, std::system_category() );
    const auto condition( error.default_error_condition() );
    errno = condition.category() == std::generic_category() ? condition.value() : EIO;
    return false;
 #else
+   if( policy == ExistingFile::Keep ) {
+      return renameat2( AT_FDCWD, source, AT_FDCWD, destination, RENAME_NOREPLACE ) == 0;
+      }
+   // Save As and .bak can replace a path without ever opening it.
+   struct stat dest;
+   if( stat(destination, &dest) == 0 ) {
+      if( !S_ISREG(dest.st_mode) ) {
+         errno = EINVAL;
+         return false;
+         }
+      }
+   else if( errno != ENOENT ) { return false; }
    return rename( source, destination ) == 0;
 #endif
    }
@@ -159,8 +184,10 @@ StagedFile::StagedFile( PCChar destination, int mode ) {
    }
 
 StagedFile::~StagedFile() {
+   const int error( errno );
    if( d_fd >= 0 ) { fio::Close( d_fd ); }
    if( !d_path.empty() ) { unlinkOk( d_path.c_str() ); }
+   errno = error;
    }
 
 bool StagedFile::Finish() {
@@ -168,13 +195,13 @@ bool StagedFile::Finish() {
    return fio::Close( std::exchange(d_fd, -1) ) == 0;
    }
 
-bool StagedFile::Publish( PCChar destination ) {
-   if( !ReplaceFileOk( d_path.c_str(), destination ) ) { return false; }
+bool StagedFile::Publish( PCChar destination, ExistingFile policy ) {
+   if( !MoveFileOk( d_path.c_str(), destination, policy ) ) { return false; }
    d_path.clear();
    return true;
    }
 
-bool BackupFileOk( PCChar source, PCChar backup, int mode, PCChar bufferName ) {
+bool BackupFileOk( PCChar source, PCChar backup, int mode, PCChar bufferName, ExistingFile policy ) {
    std::error_code ec;
    // A retry after a failed publish can already have this exact backup.
    // In that case POSIX rename would leave both hard links in place.
@@ -189,14 +216,15 @@ bool BackupFileOk( PCChar source, PCChar backup, int mode, PCChar bufferName ) {
       }
 
    // Keep the original reachable until the completed save replaces it.
-   // Link to a fresh name so a failed backup also leaves the prior backup intact.
+   // A new generation can be linked directly. A .bak needs a temporary
+   // name so the previous backup survives until the link is ready.
 #if defined(_WIN32)
-   if( !(mode & _S_IWRITE) ) { return CopyFileManuallyOk( source, backup, mode ); }
+   if( !(mode & _S_IWRITE) ) { return CopyFileManuallyOk( source, backup, mode, policy ); }
 #endif
-   const auto linkName( TempSibling(backup) );
+   const auto linkName( policy == ExistingFile::Keep ? std::string(backup) : TempSibling(backup) );
    std::filesystem::create_hard_link( source, linkName, ec );
    if( !ec ) {
-      if( ReplaceFileOk( linkName.c_str(), backup ) ) {
+      if( policy == ExistingFile::Keep || MoveFileOk( linkName.c_str(), backup, policy ) ) {
          return true;
          }
       const auto error( errno );
@@ -204,12 +232,16 @@ bool BackupFileOk( PCChar source, PCChar backup, int mode, PCChar bufferName ) {
       errno = error;
       return false;
       }
+   if( policy == ExistingFile::Keep && ec == std::errc::file_exists ) {
+      errno = EEXIST;
+      return false;
+      }
 
    // Some volumes do not support hard links.
-   return CopyFileManuallyOk( source, backup, mode );
+   return CopyFileManuallyOk( source, backup, mode, policy );
    }
 
-bool CopyFileManuallyOk( PCChar source, PCChar destination, int mode ) {
+bool CopyFileManuallyOk( PCChar source, PCChar destination, int mode, ExistingFile policy ) {
    auto input( fopen_ptr( source, "rb" ) );
    if( !input ) { return false; }
    StagedFile copy( destination, mode );
@@ -218,7 +250,9 @@ bool CopyFileManuallyOk( PCChar source, PCChar destination, int mode ) {
    while( const auto count = fread( bytes, 1, sizeof bytes, input.get() ) ) {
       if( !fio::WriteOk( copy.fd(), bytes, count ) ) { return false; }
       }
-   return !ferror(input.get()) && copy.Finish() && copy.Publish( destination );
+   if( ferror(input.get()) ) { return false; }
+   input.reset();
+   return copy.Finish() && copy.Publish( destination, policy );
    }
 
 tempfile::tempfile( PCChar mode )

@@ -1012,6 +1012,7 @@ public:
    friend class   EdOpLineRangeDelete;
 private:
    int            d_UndoCount;
+   uint64_t       d_saveGeneration = 0; // equal timestamps and sizes can describe different saves
    EditRec       *d_pNewestEdit;  // most recent edit action
    EditRec       *d_pCurrentEdit; // "current" editlist node
    EditRec       *d_pOldestEdit;  // least recent edit action

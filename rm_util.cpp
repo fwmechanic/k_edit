@@ -62,7 +62,18 @@ int SaveFileMultiGenerationBackup( PCChar pszFileName, const struct_stat &stat_b
    else      { bcpy( tbuf, "XlocaltimeX" ); }
    const auto filenameNoPath( Path::RefFnameExt( pszFileName ) );  SD && DBG("SFMG  B '%" PR_BSR "'", BSR(filenameNoPath) );
    dest.append( (DIRSEP_STR + std::string( filenameNoPath ) + "." + tbuf ) );
-   if( !BackupFileOk( pszFileName, dest.c_str(), stat_buf.st_mode, bufferName ) ) {
+   // File times have one-second resolution. Never overwrite another
+   // generation, even if another editor saves between the check and rename.
+   const auto baseLength( dest.size() );
+   for( unsigned suffix = 0; ; ++suffix ) {
+      if( BackupFileOk( pszFileName, dest.c_str(), stat_buf.st_mode, bufferName, ExistingFile::Keep ) ) {
+         return SFMG_OK;
+         }
+      if( errno == EEXIST && suffix < 9999 ) {
+         dest.resize( baseLength );
+         dest.append( "." ).append( std::to_string(suffix+1) );
+         continue;
+         }
       const auto error( errno );
       SD && DBG( "SFMG! [2] backup '%s' -> '%s' failed", pszFileName, dest.c_str() );
       if( mkdirLen ) { // something to undo?
@@ -73,6 +84,4 @@ int SaveFileMultiGenerationBackup( PCChar pszFileName, const struct_stat &stat_b
       return SFMG_CANT_BACKUP;
       }
 
-   SD && DBG( "SFMG- [0]" );
-   return SFMG_OK;
    }

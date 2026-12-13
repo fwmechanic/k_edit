@@ -202,6 +202,7 @@ ssize_t piped_forker::Read( stbuf dest ) {
 
 bool piped_forker::ForkChildOk( const char *command ) {  DBG( "%s+(from %d) '%s'", __func__, getpid(), command );
    d_pid.store( INVALID_ProcessId, std::memory_order_release );
+   d_exit_status = -1;
    int pipefds[2];
    if( pipe( pipefds ) == -1 ) {
       perror( "pipe" );
@@ -325,7 +326,7 @@ public:
 int TPipeReader::RdChar() {
    if( d_bytesInRawBuffer == 0 ) {
       d_bytesInRawBuffer = d_piper.Read( span{d_rawBuffer} );
-      if( 0 == d_bytesInRawBuffer ) {
+      if( d_bytesInRawBuffer <= 0 ) {
          return EMPTY;
          }
       d_pRawBuffer = d_rawBuffer;
@@ -349,16 +350,8 @@ bool TPipeReader::GetlineEof( std::string &dest ) { enum { SD=0 };
       }
    }
 
-enum CP_PIPED_RC {
-   CP_PIPED_RC_OK = 0,
-   CP_PIPED_RC_EPIPE,
-   CP_PIPED_RC_ECREATEPROCESS,
-   CP_PIPED_RC_EGETEXITCODE,
-   };
-
-STATIC_FXN CP_PIPED_RC CreateProcess_piped
+STATIC_FXN int CreateProcess_piped
    ( piped_forker &piper
-   , int          *pd_hProcessExitCode
    , PFBUF         pfLogBuf
    , PChar         pS
    , int           cmdFlags
@@ -373,7 +366,7 @@ STATIC_FXN CP_PIPED_RC CreateProcess_piped
    if( !piper.ForkChildOk( pS ) ) {
       char erbuf[265]; OsErrStr( span{erbuf} );
       ErrorDialogBeepf( "%s: piper.ForkChildOk '%s' FAILED: %s!!!", __func__, pS, erbuf );
-      return CP_PIPED_RC_ECREATEPROCESS;
+      return 127;
       }
    TPipeReader pipeReader( piper );
    while( 1 ) {
@@ -382,11 +375,7 @@ STATIC_FXN CP_PIPED_RC CreateProcess_piped
          PutLastLogLine( pfLogBuf, sb );
          }
       if( atEof ) {  // process has been reaped
-         const auto status( piper.Status() );
-         if( status && (cmdFlags & IGNORE_ERROR) ) {
-            PutLastLogLine( pfLogBuf, FmtStr<64>( "-   process exit code=%d ignored", status ).c_str() );
-            }
-         return CP_PIPED_RC_OK;
+         return piper.Status();
          }
       }
    }
@@ -594,7 +583,6 @@ class InternalShellJobExecutor {
    PFBUF                       d_pfLogBuf;
    std::unique_ptr<StringList> d_pSL;
    size_t                      d_numJobsRequested = 0;
-   int                         d_ChildProcessExitCode = 0;
    mutable std::mutex          d_jobQueueMtx;
    piped_forker                d_piper;
    std::atomic<bool>           d_active{ false };
@@ -645,7 +633,6 @@ bool InternalShellJobExecutor::Restart( std::unique_ptr<StringList> sl ) {
       std::scoped_lock lock( d_jobQueueMtx );
       d_pSL = std::move(sl);
       d_numJobsRequested = d_pSL->length();
-      d_ChildProcessExitCode = 0;
    }
    d_active.store( true, std::memory_order_release );
    try {
@@ -659,6 +646,7 @@ bool InternalShellJobExecutor::Restart( std::unique_ptr<StringList> sl ) {
    }
 
 void InternalShellJobExecutor::ThreadFxnRunAllJobs() { // RUNS ON ONE OR MORE TRANSIENT THREADS!!!
+   int exitCode = 0;
    auto failedJobsIgnored(0);
    auto unstartedJobCnt(0);
    PerfCounter pc;
@@ -673,20 +661,21 @@ void InternalShellJobExecutor::ThreadFxnRunAllJobs() { // RUNS ON ONE OR MORE TR
       }
       if( !pEl ) { // ONLY EXIT FROM THREAD IS HERE!!!
          linebuf buf;
-         PutLastLogLine( d_pfLogBuf, showTermReason( span{buf}, d_ChildProcessExitCode, unstartedJobCnt, failedJobsIgnored, pc.Capture() ) );
-         d_ChildProcessExitCode = 0;
+         PutLastLogLine( d_pfLogBuf, showTermReason( span{buf}, exitCode, unstartedJobCnt, failedJobsIgnored, pc.Capture() ) );
          return;
          }
       auto cmdFlags(0);
       auto pS( pEl->string + xlat_cmdline_flag_chars( pEl->string, &cmdFlags ) );
       if( *pS ) {
          prep_cmdline( pS, cmdFlags, __func__ );
-         const auto cp_rc( CreateProcess_piped( d_piper, &d_ChildProcessExitCode, d_pfLogBuf, pS, cmdFlags, x2 ) );
-         if( CP_PIPED_RC_OK == cp_rc ) {
-            if( d_ChildProcessExitCode ) {
-               if( cmdFlags & IGNORE_ERROR ) {  ++failedJobsIgnored;  }
-               else                          {  unstartedJobCnt = DeleteAllEnqueuedJobs_locks();  }
-               }
+         exitCode = CreateProcess_piped( d_piper, d_pfLogBuf, pS, cmdFlags, x2 );
+         if( exitCode && (cmdFlags & IGNORE_ERROR) ) {
+            PutLastLogLine( d_pfLogBuf, FmtStr<64>( "-   process exit code=%d ignored", exitCode ).c_str() );
+            ++failedJobsIgnored;
+            exitCode = 0;
+            }
+         else if( exitCode ) {
+            unstartedJobCnt = DeleteAllEnqueuedJobs_locks();
             }
          }
       FreeStringListEl( pEl );
@@ -740,12 +729,8 @@ NEXT_OUTBUF:
 
 int InternalShellJobExecutor::DeleteAllEnqueuedJobs_locks() {
    std::scoped_lock lock( d_jobQueueMtx );
-   auto &d_jobQHead = d_pSL->d_head;
-   const auto rmCnt( d_jobQHead.length() );
-   while( auto pEl = d_jobQHead.front() ) {
-      DLINK_REMOVE_FIRST( d_jobQHead, pEl, dlink );
-      Delete0( pEl );
-      }
+   const auto rmCnt( d_pSL->length() );
+   d_pSL->clear();
    return rmCnt;
    }
 

@@ -282,7 +282,7 @@ class SearchSpecifier {
    bool   d_fNegateMatch; // same as grep's -v option
    bool   d_fCanUseFastSearch;
 public:
-   SearchSpecifier( stref rawSrc, bool fRegex=false );
+   SearchSpecifier( stref rawSrc, bool fRegex, bool fCase );
    ~SearchSpecifier();
    bool   MatchNegated() const { return d_fNegateMatch; };
 #if USE_PCRE
@@ -685,8 +685,8 @@ class CharWalkerReplace {
       d_promptCsrs.emplace_back( g_colorStatus, "Substitute " );
       constexpr PCChar endq = " (Yes/No/All/Quit)? ";
       if( d_replaceDope.ReplaceRefs().size()==1 ) { // optimize d_stReplace-not-needed case
-         constexpr auto ixEnt( 0u ), ixCont( 0u );
-         const auto &ent( d_replaceDope.ReplaceRefs()[ixEnt] );
+         const auto &ent( d_replaceDope.ReplaceRefs().front() );
+         const auto ixCont( ent.d_contentIx );
          const auto rv_only( ent.d_isLit ? d_replaceDope.Literal()[ixCont] : (ixCont < d_captures.size() ? d_captures[ixCont].value() : "") );
          d_promptCsrs.emplace_back( ent.d_isLit ? g_colorInfo : g_colorError, rv_only );
          d_promptCsrs.emplace_back( g_colorStatus, endq, ePad::padWSpcsToEol );
@@ -719,6 +719,7 @@ public:
    int               d_iReplacementsMade = 0;
    int               d_iReplacementFiles = 0;
    int               d_iReplacementFileCandidates = 0;
+   bool              d_invalidated = false;
    CharWalkerReplace(
         bool fDoReplaceQuery
       , bool fSearchCase
@@ -743,7 +744,15 @@ public:
    };
 
 CheckNextRetval CharWalkerReplace::GetUserApproval( PFBUF pFBuf, ReplaceLine &line, sridx ixMatchMin, sridx matchLength ) {
-   const auto pView( pFBuf->PutFocusOn() );
+   // Focus hooks and disk refreshes can invalidate the borrowed match text.
+   const auto revision( pFBuf->CurrContentRevision() );
+   const auto pView( pFBuf == g_CurFBuf() ? g_CurView() : pFBuf->PutFocusOn() );
+   auto stillValid = [&]() {
+      d_invalidated = !pView || pView != g_CurView() || pFBuf != g_CurFBuf()
+                   || revision != pFBuf->CurrContentRevision() || s_searchSpecifier.get() != &d_ss;
+      return !d_invalidated;
+      };
+   if( !stillValid() ) { return STOP_SEARCH; }
    // Focusing a file can change its tab width. Only the highlight needs display columns.
    IdxCol_cached rlc_post_focus( pFBuf->TabWidth(), line.text );
    const auto xMatchMin( rlc_post_focus.i2c( ixMatchMin ) );
@@ -779,6 +788,11 @@ CheckNextRetval CharWalkerReplace::GetUserApproval( PFBUF pFBuf, ReplaceLine &li
       , 'a'           //  macro dflt:
       , d_promptCsrs  //
       ) );
+   if( !stillValid() ) { return STOP_SEARCH; }
+   if( ch == 'a' || ch == 'y' ) {
+      pFBuf->SyncNoWrite();
+      if( !stillValid() ) { return STOP_SEARCH; }
+      }
    switch( ch ) {
       default:  Assert( 0 );        // chGetCmdPromptResponse has bug or params wrong
                 return STOP_SEARCH;
@@ -847,13 +861,18 @@ CheckNextRetval CharWalkerReplace::CheckNext( PFBUF pFBuf, ReplaceLine &line ) {
    return DoReplace( pFBuf, line );
    }
 
-STATIC_FXN bool CharWalkRectReplace( PFBUF pFBuf, const Rect &within, Point start, CharWalkerReplace &walker ) {
-   for( Point curPt( start ) ; curPt.lin <= within.flMax.lin && curPt.lin <= pFBuf->LastLine() ; ++curPt.lin, curPt.col = within.flMin.col ) {
-      IdxCol_cached rlc( pFBuf->TabWidth(), pFBuf->PeekRawLine( curPt.lin ) );
-      CharWalkerReplace::ReplaceLine line{
-         curPt.lin, rlc.sr(), rlc.c2fi( within.flMin.col ), rlc.c2fi( curPt.col ),
-         within.flMax.col == COL_MAX ? rlc.sr().length() : std::min( rlc.sr().length(), rlc.c2fi( within.flMax.col ) + 1 )
-         };
+STATIC_FXN bool CharWalkRectReplace( PFBUF pFBuf, const Rect &within, Point start, CharWalkerReplace &walker, bool stream=false ) {
+   for( auto y = start.lin; y <= within.flMax.lin && y <= pFBuf->LastLine(); ++y ) {
+      // A stream ends before its last column. A box includes both edges on every line.
+      const bool lastStreamLine( stream && y == within.flMax.lin );
+      if( lastStreamLine && within.flMax.col == 0 ) { break; }
+      IdxCol_cached rlc( pFBuf->TabWidth(), pFBuf->PeekRawLine( y ) );
+      const auto begin( stream && y != within.flMin.lin ? 0 : rlc.c2fi( within.flMin.col ) );
+      const auto next( y == start.lin ? rlc.c2fi( start.col ) : begin );
+      auto end( rlc.sr().length() );
+      if( lastStreamLine ) { end = std::min( end, rlc.c2fi( within.flMax.col ) ); }
+      else if( !stream && within.flMax.col != COL_MAX ) { end = std::min( end, rlc.c2fi( within.flMax.col ) + 1 ); }
+      CharWalkerReplace::ReplaceLine line{ y, rlc.sr(), begin, next, end };
       // Include the position after the last byte for a zero-width EOL match.
       while( line.next >= line.begin && line.next <= line.end ) {
          if( ExecutionHaltRequested() ) {
@@ -922,12 +941,12 @@ bool ARG::waitcompiledone() {
 #undef IS_NUMARG
 #endif
 
-STATIC_FXN bool SetNewSearchSpecifierOK( stref src, bool fRegex ) {
+STATIC_FXN bool SetNewSearchSpecifierOK( stref src, bool fRegex, bool fCase=g_fCase ) {
    VSLOG && s_searchSpecifier && s_searchSpecifier->Dbgf( "befor" );
    if( src.empty() ) {                                DBG( "%s: ERROR, EMPTY src", FUNC );
       return false;
       }
-   auto ssNew( std::make_unique<SearchSpecifier>( src, fRegex ) );
+   auto ssNew( std::make_unique<SearchSpecifier>( src, fRegex, fCase ) );
 #if USE_PCRE
    const auto err( ssNew->HasError() );
    if( !err )
@@ -1021,6 +1040,7 @@ STATIC_FXN bool SearchSpecifierOK( const ARG &arg ) {
                              }
       break;case NOARG:   if( s_searchSpecifier ) {
                               s_searchSpecifier->CaseUpdt();
+                              if( s_searchSpecifier->HasError() ) { return false; }
                               }
                            else {
                               if( !g_pFBufSearchLog || FBOP::IsLineBlank( g_pFBufSearchLog, 0 ) ) {
@@ -1223,6 +1243,7 @@ STATIC_FXN void MFReplaceProcessFile( PCChar filename, CharWalkerReplace *pMrcw 
    const auto oldReplacementsMade( pMrcw->d_iReplacementsMade );
    Rect rgnSearch( pFBuf );
    CharWalkRectReplace( pFBuf, rgnSearch, rgnSearch.flMin, *pMrcw );
+   if( pMrcw->d_invalidated ) { return; }
    if( oldReplacementsMade == pMrcw->d_iReplacementsMade ) {
       GarbageCollectFBUF( pFBuf, fWeCanGarbageCollectFBUF );
       }
@@ -1255,7 +1276,7 @@ STATIC_FXN void MFReplaceProcessFile( PCChar filename, CharWalkerReplace *pMrcw 
 #endif
 
 RSXL( template  <typename Lambda> )
-STATIC_FXN bool GenericReplace_CollectInputs( bool fRegex, bool fInteractive, bool fMultiFileReplace RSXLC( Lambda transform_stSearch ) ) {
+STATIC_FXN bool GenericReplace_CollectInputs( bool fRegex, bool fCase, bool fMultiFileReplace RSXLC( Lambda transform_stSearch ) ) {
    STATIC_CONST char szReplace[] = "Replace string: "; // these two defined adjacently so ...
    STATIC_CONST char szSearch [] = "Search string:  "; // ... they are kept the same length
    DispDoPendingRefreshesIfNotInMacro();
@@ -1267,7 +1288,7 @@ STATIC_FXN bool GenericReplace_CollectInputs( bool fRegex, bool fInteractive, bo
       }
    }
    RSXL( transform_stSearch( g_SnR_stSearch ); )
-   if( !SetNewSearchSpecifierOK( g_SnR_stSearch, fRegex ) ) {
+   if( !SetNewSearchSpecifierOK( g_SnR_stSearch, fRegex, fCase ) ) {
       return false;
       }
    {
@@ -1301,6 +1322,7 @@ STATIC_FXN void DoMultiFileReplace( CharWalkerReplace &mrcw ) {
       PathGenNext next;
       while( (next=pGen->VGetNextName(pbuf)) == PathGenNext::item ) {
          MFReplaceProcessFile( pbuf.c_str(), &mrcw );
+         if( mrcw.d_invalidated ) { break; }
          }
       if( next == PathGenNext::error ) {
          ErrorDialogBeepf( "%s", pGen->Error().c_str() );
@@ -1311,6 +1333,10 @@ STATIC_FXN void DoMultiFileReplace( CharWalkerReplace &mrcw ) {
          ClrExecutionHaltRequest();
          }
       startingTopFbuf->PutFocusOn();
+      if( mrcw.d_invalidated ) {
+         Msg( "Replacement stopped because the buffer or search changed" );
+         return;
+         }
       Msg( "%d of %d occurrences replaced in %d of %d files%s"
             , mrcw.d_iReplacementsMade
                   , mrcw.d_iReplacementsPoss , mrcw.d_iReplacementFiles
@@ -1322,10 +1348,11 @@ STATIC_FXN void DoMultiFileReplace( CharWalkerReplace &mrcw ) {
 
 RSXL( template <typename Lambda> )
 STATIC_FXN bool GenericReplace( const ARG &arg, bool fInteractive, bool fMultiFileReplace RSXLC( Lambda transform_stSearch ) ) {
-   if( !GenericReplace_CollectInputs( arg.d_cArg >= 2, fInteractive, fMultiFileReplace RSXLC( transform_stSearch ) ) ) {
+   const bool fCase( arg.d_fMeta ? !g_fReplaceCase : g_fReplaceCase );
+   if( !GenericReplace_CollectInputs( arg.d_cArg >= 2, fCase, fMultiFileReplace RSXLC( transform_stSearch ) ) ) {
       return false;
       }
-   CharWalkerReplace mrcw( fInteractive, arg.d_fMeta ? !g_fReplaceCase : g_fReplaceCase, *s_searchSpecifier );
+   CharWalkerReplace mrcw( fInteractive, fCase, *s_searchSpecifier );
    if( fMultiFileReplace ) {
       DoMultiFileReplace( mrcw );
       }
@@ -1340,20 +1367,12 @@ STATIC_FXN bool GenericReplace( const ARG &arg, bool fInteractive, bool fMultiFi
                                rn.flMax.lin = arg.d_linearg.yMax;  rn.flMax.col = COL_MAX;
                                CharWalkRectReplace( g_CurFBuf(), rn, rn.flMin, mrcw );
                              }
-       break;case STREAMARG: if( arg.d_streamarg.flMin.lin == arg.d_streamarg.flMax.lin ) {
-                                CharWalkRectReplace( g_CurFBuf(), arg.d_streamarg, arg.d_streamarg.flMin, mrcw );
-                                }
-                             else { Rect rn;
-                                rn.flMin.lin = arg.d_streamarg.flMin.lin;      rn.flMin.col = 0;
-                                rn.flMax.lin = arg.d_streamarg.flMax.lin - 1;  rn.flMax.col = COL_MAX;
-                                CharWalkRectReplace( g_CurFBuf(), rn, arg.d_streamarg.flMin, mrcw );
-                                rn.flMax.col = arg.d_streamarg.flMax.col;
-                                rn.flMax.lin++;
-                                rn.flMin.lin = rn.flMax.lin;
-                                CharWalkRectReplace( g_CurFBuf(), rn, rn.flMin, mrcw );
-                                }
+       break;case STREAMARG: CharWalkRectReplace( g_CurFBuf(), arg.d_streamarg, arg.d_streamarg.flMin, mrcw, true );
        break;case BOXARG:    CharWalkRectReplace( g_CurFBuf(), arg.d_boxarg, arg.d_boxarg.flMin, mrcw );
        }
+      if( mrcw.d_invalidated ) {
+         return Msg( "Replacement stopped because the buffer or search changed" );
+         }
       if( fInteractive ) {
          Msg( "%d of %d occurrences replaced%s"
             , mrcw.d_iReplacementsMade
@@ -1377,7 +1396,7 @@ STATIC_FXN bool GenericReplace( const ARG &arg, bool fInteractive, bool fMultiFi
    //
    // if( USER_CHOSE_EARLY_CMD_TERMINATE == ExecutionHaltRequested() )
    //    ClrExecutionHaltRequest(); // ExecutionHaltRequest is used in this code to implement the 'Q' response to interactive query
-   return mrcw.d_iReplacementsMade != 0;
+   return !mrcw.d_invalidated && mrcw.d_iReplacementsMade != 0;
    }
 
 bool ARG::mfreplace() { return GenericReplace( *this, true , true  RSXLC( [](std::string &inout) -> void {} ) ); }
@@ -1385,18 +1404,19 @@ bool ARG::qreplace()  { return GenericReplace( *this, true , false RSXLC( [](std
 bool ARG::replace()   { return GenericReplace( *this, false, false RSXLC( [](std::string &inout) -> void {} ) ); }
 bool ARG::mfrplcword() {
    const auto fInteractive( true );
-   if( !GenericReplace_CollectInputs( false, fInteractive, true RSXLC( transform_stSearch ) ) ) {
+   const bool fCase( d_fMeta ? !g_fReplaceCase : g_fReplaceCase );
+   if( !GenericReplace_CollectInputs( false, fCase, true RSXLC( transform_stSearch ) ) ) {
       return false;
       }
    STATIC_CONST char s_b[] = "\\b";
    g_SnR_stSearch.insert( 0, s_b );
    g_SnR_stSearch.append( s_b );
-   if( !SetNewSearchSpecifierOK( g_SnR_stSearch, true ) ) {
+   if( !SetNewSearchSpecifierOK( g_SnR_stSearch, true, fCase ) ) {
       return false;
       }
-   CharWalkerReplace mrcw( fInteractive, true, *s_searchSpecifier );
+   CharWalkerReplace mrcw( fInteractive, fCase, *s_searchSpecifier );
    DoMultiFileReplace( mrcw );
-   return mrcw.d_iReplacementsMade != 0;
+   return !mrcw.d_invalidated && mrcw.d_iReplacementsMade != 0;
    }
 
 void FBOP::InsLineSorted_( PFBUF fb, bool descending, LINE ySkipLeading, stref src ) {
@@ -1544,7 +1564,7 @@ void SearchSpecifier::CaseUpdt() {
 #define rexPLAINTEXT_BEGIN "\\Q"
 #define rexPLAINTEXT_END "\\E"
 
-SearchSpecifier::SearchSpecifier( stref rawSrc, bool fRegex ) : d_fRegex(fRegex) {
+SearchSpecifier::SearchSpecifier( stref rawSrc, bool fRegex, bool fCase ) : d_fRegex(fRegex) {
    d_fNegateMatch = rawSrc.starts_with( "!!" );
    if( d_fNegateMatch ) {
       rawSrc.remove_prefix( 2 );
@@ -1579,7 +1599,7 @@ SearchSpecifier::SearchSpecifier( stref rawSrc, bool fRegex ) : d_fRegex(fRegex)
       }
    d_fCanUseFastSearch = !d_fRegex && std::string::npos==d_rawStr.find( ' ' ) && std::string::npos==d_rawStr.find( HTAB );
 #if USE_PCRE
-   d_fRegexCase = g_fCase;
+   d_fRegexCase = fCase;
    d_re = d_fRegex ? Regex_Compile( d_rawStr.c_str(), d_fRegexCase ) : nullptr;
 #endif
    }

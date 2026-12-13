@@ -90,6 +90,8 @@ public:
    STIL       void     SeekBoF( int fh ) {        Lseek( fh, 0, SEEK_SET ); }
    };
 
+enum class ExistingFile { Replace, Keep };
+
 // A save owns its sibling temporary file until a successful rename.
 class StagedFile {
    std::string d_path;
@@ -101,11 +103,11 @@ public:
    StagedFile &operator=( const StagedFile & ) = delete;
    int fd() const { return d_fd; }
    [[nodiscard]] bool Finish();
-   [[nodiscard]] bool Publish( PCChar destination );
+   [[nodiscard]] bool Publish( PCChar destination, ExistingFile policy=ExistingFile::Replace );
    };
 
-[[nodiscard]] bool BackupFileOk( PCChar source, PCChar backup, int mode, PCChar bufferName );
-[[nodiscard]] bool CopyFileManuallyOk( PCChar source, PCChar destination, int mode );
+[[nodiscard]] bool BackupFileOk( PCChar source, PCChar backup, int mode, PCChar bufferName, ExistingFile policy=ExistingFile::Replace );
+[[nodiscard]] bool CopyFileManuallyOk( PCChar source, PCChar destination, int mode, ExistingFile policy=ExistingFile::Replace );
 
 #define  VERBOSE_READ  1
 

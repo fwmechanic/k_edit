@@ -330,6 +330,7 @@ void FBUF::UndoInsertCmdAnnotation( PCCMD Cmd ) {
 class EdOpBoundary : public EditRec {
    const PCChar d_pszCmdName;
          bool   d_fDirty;       // copy of file status of same name
+   uint64_t     d_saveGeneration;
    FileStat     d_LastFileStat; // Date/Time of last modify
          Point  d_ViewOrigin;
          Point  d_ViewCursor;
@@ -344,6 +345,8 @@ public:
       : EditRec      ( pFBuf, only )     // no-focus-info ctor
       , d_pszCmdName ( "---"       )
       , d_fDirty     ( pFBuf->IsDirty() )
+      , d_saveGeneration( pFBuf->d_saveGeneration )
+      , d_LastFileStat( pFBuf->GetLastFileStat() )
       , d_ViewOrigin ( 0, 0        )
       , d_ViewCursor ( 0, 0        )
       {
@@ -355,13 +358,15 @@ public:
    bool VIsBoundary() const override { return true; }
    bool VUpdtBoundary() override {
       d_fDirty       = d_pFBuf->IsDirty();
+      d_saveGeneration = d_pFBuf->d_saveGeneration;
       d_LastFileStat = d_pFBuf->GetLastFileStat();
       d_ViewOrigin   = g_CurView()->Origin();
       d_ViewCursor   = g_CurView()->Cursor();
       return true;
       }
    bool VUpdtFromBoundary() override {
-      d_fDirty || (d_pFBuf->d_LastFileStat != d_LastFileStat) ? d_pFBuf->SetDirty() : d_pFBuf->UnDirty();
+      d_pFBuf->SetDirty( d_fDirty || d_saveGeneration != d_pFBuf->d_saveGeneration
+                                  || d_LastFileStat != d_pFBuf->d_LastFileStat );
       auto pcv = g_CurView();
       if( pcv->FBuf() == d_pFBuf ) {
          pcv->ScrollOriginAndCursor( d_ViewOrigin, d_ViewCursor );

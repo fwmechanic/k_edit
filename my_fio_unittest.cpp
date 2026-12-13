@@ -62,6 +62,11 @@ STATIC_FXN void test_copy_size( size_t bytes ) {
       }
 
    write_file( src, expected );
+   const std::vector<unsigned char> previous{ 42, 43 };
+   write_file( dst, previous );
+   assert( !CopyFileManuallyOk( src, dst, 0600, ExistingFile::Keep ) && errno == EEXIST );
+   assert( !BackupFileOk( src, dst, 0600, src, ExistingFile::Keep ) && errno == EEXIST );
+   assert( read_file( dst ) == previous );
    assert( CopyFileManuallyOk( src, dst, 0600 ) );
    assert( read_file( dst ) == expected );
    assert( BackupFileOk( src, dst, 0600, src ) );

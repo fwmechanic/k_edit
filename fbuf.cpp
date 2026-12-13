@@ -1205,7 +1205,7 @@ bool fChangeFile( PCChar pszName, bool fCwdSave ) { enum {DP=1};  DP && DBG( "%s
 
 char Path::DelimChar( PCChar fnm ) { // BUGBUG this needs to be (a) purpose-clarified, (b) made per OS (shell?)
    const stref srfnm( fnm );
-   if( eosr == srfnm.find( stref(" ,&;^") ) ) { return 0; }       // no delim needed
+   if( eosr == srfnm.find_first_of( " \t,&;^" ) ) { return 0; }       // no delim needed
    if( eosr == srfnm.find( chQuot2        ) ) { return chQuot2; } // "
    if( eosr == srfnm.find( chQuot1        ) ) { return chQuot1; } // '
    return '|'; // last ditch: ugly, but NEVER a valid filename char(?)
@@ -1527,6 +1527,7 @@ bool FBUF::write_to_disk( PCChar destFileNm ) {
   #if defined(_WIN32)
    SetDiskRW();
   #endif
+   ++d_saveGeneration;
    UnDirty(); SetLastFileStatFromDisk(); DispNeedsRedrawStatLn();
    return !Msg( "Saved  %s", Name() ); // xtra spc to match Msg( "Saving %s" ... above
    }
@@ -1843,7 +1844,7 @@ bool ARG::setfile() {
     case NULLARG: if( d_cArg > 1 ) {
                      if( !d_fMeta && d_cArg >= 3 )                { return fExecute( "wrstatefile saveall" );  }
                      if( d_cArg == 2 && !g_CurFBuf()->IsDirty() ) { return !fnMsg( "current file not dirty" ); }
-                     return g_CurFBuf()->WriteToDisk() == false;   // *** 'arg arg setfile' saves current file to disk
+                     return g_CurFBuf()->WriteToDisk();   // *** 'arg arg setfile' saves current file to disk
                      }
                   if( FBOP::GetLineIsolateFilename( g_CurFBuf(), fnm, d_nullarg.cursor.lin, d_nullarg.cursor.col ) < 1 ) { // read first line from pseudofile
                      return false;
