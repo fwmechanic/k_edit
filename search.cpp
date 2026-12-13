@@ -538,7 +538,7 @@ public:
    ~HiLiteFreer() { d_View->FreeHiLiteRects(); }
    };
 
-enum CheckNextRetval { STOP_SEARCH, CONTINUE_SEARCH, REREAD_LINE_CONTINUE_SEARCH, DO_REPLACE, /* CONTINUE_SEARCH_NEXT_LINE */ };
+enum CheckNextRetval { STOP_SEARCH, CONTINUE_SEARCH, DO_REPLACE, NEXT_LINE };
 
 class CharWalker_ {
 public:
@@ -731,23 +731,31 @@ public:
       , d_pfxStrnstr        ( fSearchCase ? strnstr : strnstri )
       {}
    bool Interactive() const { return d_fDoAnyReplaceQueries; }
-   CheckNextRetval CheckNext(       PFBUF pFBuf, IdxCol_cached &rlc, sridx ixBOL, Point *curPt, COL *colLastPossibleMatchChar, bool fWholeLine );
-   CheckNextRetval DoReplace(       PFBUF pFBuf, IdxCol_cached &rlc, sridx ixBOL, Point *curPt, COL *colLastPossibleMatchChar, sridx ixLastPossibleLastMatchChar );
-   CheckNextRetval GetUserApproval( PFBUF pFBuf, IdxCol_cached &rlc, Point *curPt, sridx ixMatchMin, sridx ixMatchMax );
+   // Byte offsets in [begin, end) stay independent of tab width and focus.
+   struct ReplaceLine {
+      LINE number;
+      stref text;
+      sridx begin, next, end;
+      };
+   CheckNextRetval CheckNext( PFBUF pFBuf, ReplaceLine &line );
+   CheckNextRetval DoReplace( PFBUF pFBuf, ReplaceLine &line );
+   CheckNextRetval GetUserApproval( PFBUF pFBuf, ReplaceLine &line, sridx ixMatchMin, sridx matchLength );
    };
 
-CheckNextRetval CharWalkerReplace::GetUserApproval( PFBUF pFBuf, IdxCol_cached &rlc, Point *curPt, sridx ixMatchMin, sridx ixMatchMax ) { enum { SD=0 };
+CheckNextRetval CharWalkerReplace::GetUserApproval( PFBUF pFBuf, ReplaceLine &line, sridx ixMatchMin, sridx matchLength ) {
    const auto pView( pFBuf->PutFocusOn() );
-   // rlc_post_focus exists (vs rlc) because pFBuf->TabWidth() may have changed (vs rlc.tw()) due to side effects of PutFocusOn()
-   IdxCol_cached rlc_post_focus( pFBuf->TabWidth(), rlc.sr() );
+   // Focusing a file can change its tab width. Only the highlight needs display columns.
+   IdxCol_cached rlc_post_focus( pFBuf->TabWidth(), line.text );
    const auto xMatchMin( rlc_post_focus.i2c( ixMatchMin ) );
-   const auto xMatchMax( rlc_post_focus.i2c( ixMatchMax ) );   SD && rlc.tw() != rlc_post_focus.tw() && DBG( "%s tw=%d->%d ix[%" PR_SIZET "..%" PR_SIZET "] col[%d..%d]", __func__, rlc.tw(), rlc_post_focus.tw(), ixMatchMin, ixMatchMax, xMatchMin, xMatchMax );
+   // Show one cursor cell for an insertion, even at column zero or EOL.
+   const auto ixAfter( ixMatchMin + (matchLength ? matchLength : 1) );
+   const auto xMatchMax( rlc_post_focus.i2c( ixAfter - 1 ) );
    auto adv_continue = [&]() {
-      curPt->col = rlc_post_focus.ColOfNextChar( curPt->col );
+      line.next = matchLength ? line.next + 1 : ixAfter;
       return CONTINUE_SEARCH;
       };
    const auto matchCols( xMatchMax - xMatchMin + 1 );
-   Point matchBegin( curPt->lin, xMatchMin );
+   Point matchBegin( line.number, xMatchMin );
    FBufLocn thisMatch( pFBuf, matchBegin, matchCols );
    if( d_user_refused == thisMatch ) { // when performing Regex relaces, multiple consecutive search iterations can produce
       return adv_continue();           // THE SAME match; if the user already refused to replace this match, don't ask again!
@@ -779,110 +787,82 @@ CheckNextRetval CharWalkerReplace::GetUserApproval( PFBUF pFBuf, IdxCol_cached &
                 return STOP_SEARCH;
       case 'n': d_user_refused = thisMatch;
                 return adv_continue();
-      case 's': curPt->col = xMatchMax;     // advance cursor past entire match (dflt 'n' only advances to next char)
-                return CONTINUE_SEARCH;     // mfrplcword "GenericReplace" nl "foobar"
+      case 's': line.next = ixAfter;
+                return CONTINUE_SEARCH;
       case 'a': d_fDoReplaceQuery = false;  ATTR_FALLTHRU;
       case 'y': return DO_REPLACE;          // perform replacement (below)
       }
    }
 
-CheckNextRetval CharWalkerReplace::DoReplace( PFBUF pFBuf, IdxCol_cached &rlc, const sridx ixBOL, Point *curPt, COL *colLastPossibleMatchChar, const sridx ixLastPossibleLastMatchChar ) { enum { SD=0 };
-   const auto ixMatchMin( d_captures[0].offset() + ixBOL );  // d_captures[0] describes the overall match
-   const auto ixMatchMax( ixMatchMin + d_captures[0].value().length() - 1 );
-   if( ixMatchMax > ixLastPossibleLastMatchChar ) {  // match lies partially OUTSIDE a BOXARG: skip (isn't this impossible?)
-      curPt->col = rlc.ColOfNextChar( curPt->col );
-      return CONTINUE_SEARCH;
-      }
+CheckNextRetval CharWalkerReplace::DoReplace( PFBUF pFBuf, ReplaceLine &line ) {
+   const auto ixMatchMin( d_captures[0].offset() + line.begin );
+   const auto matchLength( d_captures[0].value().length() );
    stref srReplace( GenerateReplacement() ); // generates d_promptCsrs too!
    if( d_fDoReplaceQuery ) { // interactive-replace (mfreplace/qreplace) ONLY ...
-      const auto rv( GetUserApproval( pFBuf, rlc, curPt, ixMatchMin, ixMatchMax ) );
+      const auto rv( GetUserApproval( pFBuf, line, ixMatchMin, matchLength ) );
       if( rv != DO_REPLACE ) { return rv; }
       }
    else {
       ++d_iReplacementsPoss;  //##### it's A REPLACEABLE MATCH
       }
-   // perform replacement...
-   const auto destMatchChars( ixMatchMax - ixMatchMin + 1 );          SD && DBG("DFPoR+ y=%d ixMaxValid=%" PR_PTRDIFFT " ixMaxPossMatch=%" PR_PTRDIFFT " ixMatch[%" PR_PTRDIFFT ",%" PR_PTRDIFFT "] L=%" PR_PTRDIFFT, curPt->lin, rlc.sr().length()-1, ixLastPossibleLastMatchChar, ixMatchMax, ixMatchMin, destMatchChars );
-   d_sbuf.assign( rlc.sr() );
-   d_sbuf.replace( ixMatchMin, destMatchChars, srReplace );           SD && DBG("DFPoR+ cursor=(%d,%d) LR=%" PR_SIZET " LoSB=%" PR_PTRDIFFT, curPt->lin, curPt->col, srReplace.length(), d_sbuf.length() );
-   pFBuf->PutLineEntab( curPt->lin, d_sbuf, d_stmp );  // ... and commit
+   const auto inserted( srReplace.length() );
+   if( line.text.data() != d_sbuf.data() ) { d_sbuf.assign( line.text ); }
+   d_sbuf.replace( ixMatchMin, matchLength, srReplace );
+   pFBuf->PutLineEntab( line.number, d_sbuf, d_stmp );
    ++d_iReplacementsMade;
-   // replacement done: adjust starting, limit point for next iteration
-   IdxCol_cached conv( pFBuf->TabWidth(), d_sbuf );
-   const auto ixCurcol( ixMatchMin                  + srReplace.length() );
-   const auto ixLPMC  ( ixLastPossibleLastMatchChar + srReplace.length() - destMatchChars );  SD && DBG("DFPoR: ix: cur=%" PR_PTRDIFFT " ixLPMC=%" PR_PTRDIFFT, ixCurcol, ixLPMC );
-   if( ixCurcol < ixLPMC ) {
-      curPt->col                = conv.i2c( ixCurcol );
-      *colLastPossibleMatchChar = conv.i2c( ixLPMC   );
-      }
-   else {
-      *colLastPossibleMatchChar = conv.i2c( ixLPMC   );
-      curPt->col                = conv.i2c( ixCurcol );
-      }                                                               SD && DBG("DFPoR- cursor=(%d,%d),%d", curPt->lin, curPt->col, *colLastPossibleMatchChar );
-   return REREAD_LINE_CONTINUE_SEARCH;
+
+   // An empty match consumes no input. Step across one original character
+   // as well as the insertion, or finish if the match was at the end.
+   if( ixMatchMin + matchLength == line.end ) { return NEXT_LINE; }
+   line.next = ixMatchMin + inserted + (matchLength == 0 ? 1 : 0);
+   line.end = line.end - matchLength + inserted;
+   // The displayed line may already have compressed unvisited spaces into a tab.
+   line.text = d_sbuf;
+   return CONTINUE_SEARCH;
    }
 
-CheckNextRetval CharWalkerReplace::CheckNext( PFBUF pFBuf, IdxCol_cached &rlc, const sridx ixBOL, Point *curPt, COL *colLastPossibleMatchChar, const bool fWholeLine ) { enum { SD=1 };
+CheckNextRetval CharWalkerReplace::CheckNext( PFBUF pFBuf, ReplaceLine &line ) {
    if( d_CheckNextCallCount != SIZE_MAX ) { ++d_CheckNextCallCount; }
-   if( d_lastLineVisited != curPt->lin ) {  SD && DBG( "d_lastLineVisited != curPt->lin: %d != %d", d_lastLineVisited, curPt->lin );
-       d_lastLineVisited  = curPt->lin;
-       ++d_linesVisited;
-       }
-   const sridx ix_curPt_Col( rlc.c2ci( curPt->col ) );
-   const auto srRawSearch( d_ss.SrchStr() );
-   const auto ixLastPossibleLastMatchChar( fWholeLine ? rlc.sr().length()-1 : rlc.c2ci( *colLastPossibleMatchChar ) );
-   d_captures.clear();                             SD && DBG( "%s ( %d, %d L %" PR_SIZET " ) for '%" PR_BSR "' in raw '%" PR_BSR "'", __PRETTY_FUNCTION__, curPt->lin, curPt->col, srRawSearch.length(), BSR(srRawSearch), BSR(rlc.sr()) );
-   const auto haystack( rlc.sr().substr( ixBOL, ixLastPossibleLastMatchChar + 1 - ixBOL ) );
-                                                   SD && DBG( "%s ( %d, %d L %" PR_SIZET " ) for '%" PR_BSR "' in hsk '%" PR_BSR "'", __PRETTY_FUNCTION__, curPt->lin, curPt->col, srRawSearch.length(), BSR(srRawSearch), BSR(haystack) );
-   const auto ixHaystackCurCol( ix_curPt_Col - ixBOL );  // leading ix_curPt_Col chars will not be searched
+   if( d_lastLineVisited != line.number ) {
+      d_lastLineVisited = line.number;
+      ++d_linesVisited;
+      }
+   const auto haystack( line.text.substr( line.begin, line.end - line.begin ) );
+   const auto ixHaystackCurCol( line.next - line.begin );
+   d_captures.clear();
 #if USE_PCRE
    if( d_ss.IsRegex() ) {
-   // const auto pcre_exec_flags( ixHaystackCurCol == 0 ? 0 : PCRE_NOTBOL ); // !/PCRE_NOTBOL describes haystack[0], not haystack[ixHaystackCurCol] (in Regex_Match call), so
-      const auto pcre_exec_flags(                         0               ); SD && DBG( "%s (%d,%d) for '%" PR_BSR "' in '%" PR_BSR "[%" PR_BSR "'", __PRETTY_FUNCTION__, curPt->lin, curPt->col, BSR(srRawSearch), BSR(haystack.substr(0,ixHaystackCurCol)), BSR(haystack.substr(ixHaystackCurCol)) );
-      const auto rv( Regex_Match( d_ss.re(), d_captures, haystack, ixHaystackCurCol, pcre_exec_flags ) );
-      if( rv == 0 || !d_captures[0].valid() ) {      // no match this line?
-         curPt->col = *colLastPossibleMatchChar + 1; // next check next line
-         return CONTINUE_SEARCH;
-         }
+      const auto rv( Regex_Match( d_ss.re(), d_captures, haystack, ixHaystackCurCol, 0 ) );
+      if( rv == 0 || !d_captures[0].valid() ) { return NEXT_LINE; }
       }
    else
 #endif
       {
+      const auto srRawSearch( d_ss.SrchStr() );
       const auto hsTail( haystack.substr( ixHaystackCurCol ) );
       const auto relIxMatch( d_pfxStrnstr( hsTail, srRawSearch ) );
-      if( relIxMatch == eosr ) {              // no match this line?
-         curPt->col = *colLastPossibleMatchChar + 1; // next check next line
-         return CONTINUE_SEARCH;
-         }
+      if( relIxMatch == eosr ) { return NEXT_LINE; }
       d_captures.emplace_back( ixHaystackCurCol + relIxMatch, hsTail.substr( relIxMatch, srRawSearch.length() ) );
-      }                                                               SD && DbgDumpCaptures( d_captures, "?" );
-   return DoReplace( pFBuf, rlc, ixBOL, curPt, colLastPossibleMatchChar, ixLastPossibleLastMatchChar );
+      }
+   return DoReplace( pFBuf, line );
    }
 
-STATIC_FXN bool CharWalkRectReplace( PFBUF pFBuf, const Rect &within, Point start, CharWalkerReplace &walker ) { enum { SD=0 };
-   const bool fWholeLine( within.flMax.col == COL_MAX );
-   SD && DBG( "%s: within=LINEs(%d-%d) COLs(%d,%d)", __func__, within.flMin.lin, within.flMax.lin, within.flMin.col, within.flMax.col );
-   const auto tw( pFBuf->TabWidth() );
-   for( Point curPt( start ) ; curPt.lin <= within.flMax.lin ; ++curPt.lin, curPt.col = within.flMin.col ) {
-      if( ExecutionHaltRequested() ) {
-         FlushKeyQueuePrimeScreenRedraw();
-         return false;
-         }
-      IdxCol_cached  rlc( tw, pFBuf->PeekRawLine( curPt.lin ) );
-      auto ixBOL( rlc.c2ci( within.flMin.col ) );
-      auto colLastPossibleMatchChar( std::min( rlc.i2c_nocache( rlc.sr().length()-1 ), within.flMax.col ) );
-      while( ( SD && DBG( "COL: cur %d vs %d lastPoss ixLastCh %" PR_SIZET, curPt.col, colLastPossibleMatchChar, rlc.sr().length()-1 ), curPt.col <= colLastPossibleMatchChar ) ) {
-         const auto rv( walker.CheckNext( pFBuf, rlc, ixBOL, &curPt, &colLastPossibleMatchChar, fWholeLine ) );
-         if( STOP_SEARCH == rv ) { return true; }
-         if( REREAD_LINE_CONTINUE_SEARCH == rv ) {
-            rlc.reset( pFBuf->PeekRawLine( curPt.lin ) );
-            ixBOL = rlc.c2ci( within.flMin.col );
-            // colLastPossibleMatchChar (cLPMC) is passed to CheckNext by non-const reference because if a
-            // replacement (which may have inserted chars into (or deleted chars from) the "replacement
-            // region") occurs on the line, CheckNext must adjust cLPMC accordingly so that further
-            // processing on the line will constrain replacement activity to the range of chars which ends
-            // with the last char in the pre-replacement range.
+STATIC_FXN bool CharWalkRectReplace( PFBUF pFBuf, const Rect &within, Point start, CharWalkerReplace &walker ) {
+   for( Point curPt( start ) ; curPt.lin <= within.flMax.lin && curPt.lin <= pFBuf->LastLine() ; ++curPt.lin, curPt.col = within.flMin.col ) {
+      IdxCol_cached rlc( pFBuf->TabWidth(), pFBuf->PeekRawLine( curPt.lin ) );
+      CharWalkerReplace::ReplaceLine line{
+         curPt.lin, rlc.sr(), rlc.c2fi( within.flMin.col ), rlc.c2fi( curPt.col ),
+         within.flMax.col == COL_MAX ? rlc.sr().length() : std::min( rlc.sr().length(), rlc.c2fi( within.flMax.col ) + 1 )
+         };
+      // Include the position after the last byte for a zero-width EOL match.
+      while( line.next >= line.begin && line.next <= line.end ) {
+         if( ExecutionHaltRequested() ) {
+            FlushKeyQueuePrimeScreenRedraw();
+            return false;
             }
+         const auto rv( walker.CheckNext( pFBuf, line ) );
+         if( rv == STOP_SEARCH ) { return true; }
+         if( rv == NEXT_LINE ) { break; }
          }
       }
    return false;
@@ -941,15 +921,6 @@ bool ARG::waitcompiledone() {
 #undef NUMARG_VALUE
 #undef IS_NUMARG
 #endif
-
-int FBUF::SyncWriteIfDirty_Wrote() {
-   SyncNoWrite();
-   if( IsDirty() && FnmIsDiskWritable() ) {
-      WriteToDisk();
-      return 1;
-      }
-   return 0;
-   }
 
 STATIC_FXN bool SetNewSearchSpecifierOK( stref src, bool fRegex ) {
    VSLOG && s_searchSpecifier && s_searchSpecifier->Dbgf( "befor" );

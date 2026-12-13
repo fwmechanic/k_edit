@@ -619,8 +619,18 @@ bool ARG::sync() {
 //
 //-----------------------------------------------------------------
 
-void WriteAllDirtyFBufs() {
+bool FBUF::SyncWriteIfDirty( int *savedCount ) {
+   SyncNoWrite();
+   if( !IsDirty() || !FnmIsDiskWritable() ) { return true; }
+   if( !WriteToDisk() ) { return false; }
+   if( savedCount ) { ++*savedCount; }
+   return true;
+   }
+
+bool WriteAllDirtyFBufs() {
    auto saveCount( 0 );
+   auto failedCount( 0 );
+   std::string firstFailure;
   #if FBUF_TREE
    rb_traverse( pNd, g_FBufIdx )
   #else
@@ -630,14 +640,20 @@ void WriteAllDirtyFBufs() {
      #if FBUF_TREE
       const auto pFBuf( IdxNodeToFBUF( pNd ) );
      #endif
-      saveCount += pFBuf->SyncWriteIfDirty_Wrote();
+      if( !pFBuf->SyncWriteIfDirty( &saveCount ) ) {
+         if( failedCount == 0 ) { firstFailure = pFBuf->Name(); }
+         ++failedCount;
+         }
+      }
+   if( failedCount ) {
+      return Msg( "Saved %d file%s, %d failed. Could not save %s", saveCount, Add_s(saveCount), failedCount, firstFailure.c_str() );
       }
    Msg( "Saved %d file%s", saveCount, Add_s( saveCount ) );
+   return true;
    }
 
 bool ARG::saveall() {
-   WriteAllDirtyFBufs();  // Saves all modified disk files. Pseudofiles are not saved.
-   return true;
+   return WriteAllDirtyFBufs();
    }
 
 EditorFilesStatus_t EditorFilesStatus() {
@@ -1436,136 +1452,75 @@ STATIC_FXN PCChar kszBackupMode( int backupMode ) {
    }
 
 enum { VERBOSE_WRITE = 1 };
-STATIC_FXN bool backupOldDiskFile( PCChar fnmToBkup, int backupMode ) {
+STATIC_FXN bool backupOldDiskFile( PCChar fnmToBkup, int backupMode, PCChar bufferName ) {
    VERBOSE_WRITE && DBG( "FWr: bkup[%s] start d='%s'", kszBackupMode( backupMode ), fnmToBkup );
    struct_stat stat_buf;
-   if( func_stat( fnmToBkup, &stat_buf ) == -1 ) { VERBOSE_WRITE && DBG( "FWr: bkup[%s] stat FAILED!", fnmToBkup );
-      return Msg( "Can't backup %s: stat FAILED: %s", fnmToBkup, strerror( errno ) );
+   if( func_stat( fnmToBkup, &stat_buf ) == -1 ) {
+      if( errno == ENOENT ) { return true; } // Save As to a new path
+      return Msg( "Cannot inspect %s - %s", fnmToBkup, strerror(errno) );
       }
-   if( 0 == stat_buf.st_size ) {  // OpenFileFailed when called to open a nonexistent file creates a 0-byte file.
-      backupMode = bkup_NONE;     // Backing up any such empty file serves no purpose; instead simply delete/overwrite it.
+   if( stat_buf.st_size == 0 || backupMode == bkup_NONE ) { return true; }
+   if( backupMode == bkup_BAK ) {
+      std::string backup( fnmToBkup );
+      backup.resize( backup.size() - Path::RefExt(backup).size() );
+      backup.append( ".bak" );
+      if( Path::eq( backup, fnmToBkup ) ) { backup.append( ".bak" ); }
+      return BackupFileOk( fnmToBkup, backup.c_str(), stat_buf.st_mode, bufferName )
+          || Msg( "Cannot back up %s to %s - %s", fnmToBkup, backup.c_str(), strerror(errno) );
       }
-   switch( backupMode ) {
-    case bkup_BAK:   { VERBOSE_WRITE && DBG( "FWr: bkup_BAK" );  // the extension of the previous version of the file is changed to .BAK
-                     const auto BAK_FileNm( Path::Union( ".bak", fnmToBkup ) );
-                     VERBOSE_WRITE && DBG( "FWr: bkup_BAK  %s -> %s", fnmToBkup, BAK_FileNm.c_str() );  // the extension of the previous version of the file is changed to .BAK
-                    #if defined(_WIN32)
-                     // In posix/Linux, rename() attempts to unlink any existing destination FAILS iff
-                     //    this attempt fails, therefore we do not need to attempt our own preemptive unlink
-                     // in Win32/MSVC RTL, rename() FAILS if the destination already exists
-                     // In Win32/MSVC RTL, rename() FAILS if the destination already exists
-                     if( !unlinkOk( BAK_FileNm.c_str() ) ) {
-                        if( errno != ENOENT ) {
-                           return Msg( "Can't delete %" PR_BSR " - %s", BSR(Path::RefFnameExt( BAK_FileNm )), strerror( errno ) );
-                           }
-                        }
-                    #endif
-                     if( !MoveFileOk( fnmToBkup, BAK_FileNm.c_str() ) ) {
-                        const auto emsg( strerror( errno ) );
-                        if( FileOrDirExists( fnmToBkup ) ) {
-                           return Msg( "Can't rename %s to %s - %s", fnmToBkup, BAK_FileNm.c_str(), emsg );
-                           }
-                        }
-                     } break;
-    case bkup_UNDEL: // The old file is moved to a child directory.  The number of copies saved is
-                     { VERBOSE_WRITE && DBG( "FWr: bkup_UNDEL" ); // specified by the Undelcount switch.
-                     const auto rc( SaveFileMultiGenerationBackup( fnmToBkup, stat_buf ) );
-                     switch( rc ) {
-                        case SFMG_OK             : break;
-                        case SFMG_CANT_MV_ORIG   : return Msg( "Can't move %s", fnmToBkup );
-                        case SFMG_CANT_MK_BAKDIR : return Msg( "Can't create dest dir" );
-                        default:                   return Msg( "unknown SFMG error %d", rc );
-                        }
-                     }
-                     ATTR_FALLTHRU;
-    case bkup_NONE:  // No backup: the editor overwrites the file.
-                     // here we delete the file to be overwritten
-                     VERBOSE_WRITE && DBG( "FWr: bkup_NONE" );
-                     if( !unlinkOk( fnmToBkup ) ) {
-                        const auto emsg( strerror( errno ) );
-                        if( FileOrDirExists( fnmToBkup ) ) {
-                           return Msg( "Can't delete %s - %s", fnmToBkup, emsg );
-                           }
-                        }
-                     break;
-    }
-   return true;
+   switch( SaveFileMultiGenerationBackup( fnmToBkup, stat_buf, bufferName ) ) {
+      case SFMG_OK: return true;
+      case SFMG_CANT_MK_BAKDIR: return Msg( "Cannot create backup directory for %s", fnmToBkup );
+      default: return Msg( "Cannot back up %s - %s", fnmToBkup, strerror(errno) );
+      }
    }
 
-STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, PCChar pszDestName );
+STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, int fd, PCChar destination, Eol_t eol );
 
 bool FBUF::write_to_disk( PCChar destFileNm ) {
-   // BUGBUG there are security-hazard file/directory race conditions to be found here!
   #if defined(_WIN32)
-  #if 0
-   //
-   // NOTES 20090721 kgoodwin editing NTFS ADS (Alt Data STREAMS) hits the rocks
-   //                         here (at least).  The standard file write algorithm is
-   //
-   // 1. write FBUF content to (new) temp file
-   // 2. move old file by renaming
-   // 3. rename temp file to old file's name
-   //
-   // Having an FBUF mapped to an ADS causes problems.  An ADS is really a piece
-   // of an existing file (except when the Win32 APIs support direct access, for
-   // example for reading).
-   //
-   // Backup algo for streams:
-   //
-   // 1. copy old file to backup filename
-   // 2. write FBUF's stream to original file
-   //
-   // At different times we need the full name including ADS, other times we
-   // need the base name (ADS name removed).  It is easy to toggle between the
-   // two by assignment to *pStream.
-   //
-   // The remaining step is to make the backup functions perform the ADS
-   // copy-based backup algorithm above.
-   //
-   Path::str_t destFnm( destFileNm );
-   PChar pStream = strchr( destFnm+3, ':' );
-   if( pStream ) { *pStream = '\0'; }
-  #endif
-   {
-   FileAttribs dest( destFileNm );
-   if( dest.Exists() && dest.IsReadonly() ) {
-      if(   ConIO::Confirm( Sprintf2xBuf( "File '%s' is readonly; overwrite anyway?", destFileNm ) )
-         && dest.MakeWritableFailed( destFileNm )
-        ) {
-         return Msg( "Could not make '%s' writable!", destFileNm );
-         }
-      if( IsFileReadonly( destFileNm ) ) {
-         return Msg( "'%s' is not writable", destFileNm );
-         }
+   const FileAttribs dest( destFileNm );
+   const bool readonly( dest.Exists() && dest.IsReadonly() );
+   if( readonly && !ConIO::Confirm( Sprintf2xBuf( "File '%s' is readonly; overwrite anyway?", destFileNm ) ) ) {
+      return Msg( "'%s' is not writable", destFileNm );
       }
-   }
   #endif
-   const auto tmpFnm( Path::Union( ".__k", destFileNm ) );
    DisplayNoiseBlanker dblank;
-   if( !FBUF_WriteToDiskOk( this, tmpFnm.c_str() ) ) {
-      // cannot write tmpFnm: directory is probably not writable
-      // last chance: try overwriting target file directly
-      if( FBUF_WriteToDiskOk( this, destFileNm ) ) {
-         return !Msg( "Overwrote %s", Name() );
-         }
-      return Msg( "Cannot write %s", destFileNm );
+   wrNoiseOpen();
+   const auto mode( GetLastFileStat().d_mode );
+   StagedFile output( destFileNm, mode ? mode : DFLT_TEXTFILE_CREATE_MODE );
+   if( output.fd() < 0 ) {
+      return Msg( "Cannot create temporary file for %s - %s", destFileNm, strerror(errno) );
       }
-   set_tmLastWrToDisk( time( nullptr ) ); // note this is not == stat mtime, thus not comparable to same
+   const auto eol( g_fForcePlatformEol ? platform_eol : EolMode() );
+   if( !FBUF_WriteToDiskOk( this, output.fd(), destFileNm, eol ) || !output.Finish() ) {
+      const auto error( errno );
+      FlushKeyQueuePrimeScreenRedraw();
+      if( ExecutionHaltRequested() ) { return Msg( "User break writing '%s'", destFileNm ); }
+      return Msg( "Cannot write %s - %s", destFileNm, strerror(error) );
+      }
    wrNoiseBak();
-   const auto abs_dest( Path::Absolutize( destFileNm ) );
-
-   if( !(FnmIsPseudo() || IsSysPseudo()) ) { // can't backup a pseudofile
-      if( !backupOldDiskFile( abs_dest.c_str(), d_backupMode==bkup_USE_SWITCH ? g_iBackupMode : d_backupMode ) ) {
-         unlinkOk( tmpFnm.c_str() );
-         return false;
-         }
-      }
-   wrNoiseRenm();
-   if( !MoveFileOk( tmpFnm.c_str(), destFileNm ) ) {
-      Msg( "Can't rename %s to %s - %s", tmpFnm.c_str(), destFileNm, strerror( errno ) );
-      unlinkOk( tmpFnm.c_str() );
+   if( !(FnmIsPseudo() || IsSysPseudo()) &&
+       !backupOldDiskFile( destFileNm, d_backupMode==bkup_USE_SWITCH ? g_iBackupMode : d_backupMode, Name() ) ) {
       return false;
       }
+   wrNoiseRenm();
+  #if defined(_WIN32)
+   if( readonly && dest.MakeWritableFailed( destFileNm ) ) {
+      return Msg( "Could not make '%s' writable!", destFileNm );
+      }
+  #endif
+   if( !output.Publish( destFileNm ) ) {
+      const auto error( errno );
+     #if defined(_WIN32)
+      if( readonly && !SetFileAttrsOk( destFileNm, dest.Attrs() ) ) {
+         return Msg( "Cannot replace %s or restore its read-only attribute", destFileNm );
+         }
+     #endif
+      return Msg( "Cannot replace %s - %s", destFileNm, strerror(error) );
+      }
+   set_tmLastWrToDisk( time( nullptr ) );
+   SetEolModeChanged( eol );
    if( !NameMatch( destFileNm ) ) {
       ChangeName( destFileNm );
       }
@@ -1710,34 +1665,12 @@ namespace BufdWr { // BufdWr "mini module"
       }
    };
 
-STATIC_FXN bool FileWrErr( int hFile_Write, PCChar pszDestName, PCChar Dialog_fmtstr ) {
-   fio::Close( hFile_Write );
-   unlinkOk( pszDestName );
-   if( Dialog_fmtstr ) {
-      Msg( Dialog_fmtstr, pszDestName );
-      }
-   FlushKeyQueuePrimeScreenRedraw();
-   return false;
-   }
-
 PCChar EolName( Eol_t eol ) { return eol==EolLF ? "LF" : "CRLF"; }
 
-STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, PCChar pszDestName ) { enum {SD=0}; // hidden/private FBUF method
-   wrNoiseOpen();
-   int hFile_Write;
-   const auto create_mode( pFBuf->GetLastFileStat().d_mode );
-   if(   fio::OpenFileFailed( &hFile_Write, pszDestName, true )
-      && fio::OpenFileFailed( &hFile_Write, pszDestName, true, create_mode ? create_mode : DFLT_TEXTFILE_CREATE_MODE )
-     ) {
-      return Msg( "Cannot open or create %s - %s", pszDestName, strerror( errno ) );
-      }
+STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, int hFile_Write, PCChar destination, Eol_t eol ) {
    wrNoiseWrite();
-   const auto fForced( g_fForcePlatformEol && pFBuf->EolMode() != platform_eol );
-   if( fForced ) {
-      pFBuf->SetEolModeChanged( platform_eol );
-      }
-   Msg( "Saving %s%s", pszDestName, fForced ? " with platform EOL forced":"" );
-   const stref srEol( pFBuf->EolMode() == EolLF ? "\x0A" : "\x0D\x0A" );
+   Msg( "Saving %s%s", destination, eol != pFBuf->EolMode() ? " with platform EOL forced":"" );
+   const stref srEol( eol == EolLF ? "\x0A" : "\x0D\x0A" );
    BufdWr::ResetVars();
    auto maxLine( pFBuf->LineCount() );
    if( !g_fTrailLineWrite ) {
@@ -1749,22 +1682,15 @@ STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, PCChar pszDestName ) { enum {SD
       ++maxLine;
       }
    for( auto yLine( 0 ); yLine < maxLine; ++yLine ) {
-      if( ExecutionHaltRequested() ) {
-         return FileWrErr( hFile_Write, pszDestName, "User break writing '%s'" );
-         }
+      if( ExecutionHaltRequested() ) { return false; }
       const auto src( pFBuf->PeekRawLine( yLine ) );
       if(   (src.length() && BufdWr::WrFailed( hFile_Write, src   ))
          ||                  BufdWr::WrFailed( hFile_Write, srEol )
         ) {
-         return FileWrErr( hFile_Write, pszDestName, ExecutionHaltRequested() ? "User break writing '%s'" : "Out of space on '%s'" );
+         return false;
          }
       }
-   if( BufdWr::FlushFailed( hFile_Write ) ) {
-      return FileWrErr( hFile_Write, pszDestName, ExecutionHaltRequested() ? "User break writing '%s'" : "Out of space on '%s'" );
-      }
-   fio::Fsync( hFile_Write );
-   fio::Close( hFile_Write );              SD && DBG( "disk-wrote '%s'", pszDestName );
-   return true;
+   return !BufdWr::FlushFailed( hFile_Write );
    }
 
 //

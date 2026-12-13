@@ -62,7 +62,9 @@ STATIC_FXN void test_copy_size( size_t bytes ) {
       }
 
    write_file( src, expected );
-   assert( CopyFileManuallyOk( src, dst ) );
+   assert( CopyFileManuallyOk( src, dst, 0600 ) );
+   assert( read_file( dst ) == expected );
+   assert( BackupFileOk( src, dst, 0600, src ) );
    assert( read_file( dst ) == expected );
 
    remove( src );

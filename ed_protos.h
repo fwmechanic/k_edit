@@ -455,7 +455,7 @@ public:
 
 //------------ Editor startup and shutdown
 
-extern   void  WriteAllDirtyFBufs();
+[[nodiscard]] bool WriteAllDirtyFBufs();
 extern Path::str_t StateFilename( PCChar ext );
 extern PCChar  EditorStateDir();
 extern   void  WriteStateFile();

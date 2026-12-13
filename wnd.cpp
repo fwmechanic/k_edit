@@ -314,7 +314,7 @@ STATIC_FXN bool WindowsCanBeMerged( PCWin pw1, PCWin pw2 ) {
   #undef MERGEABLE
    }
 
-STATIC_FXN void CloseWindow_( PWin pWinToClose, PWin pWinToMergeTo ) {
+STATIC_FXN bool CloseWindow_( PWin pWinToClose, PWin pWinToMergeTo ) {
          auto wixToMergeTo( pWinToMergeTo->d_wnum );
    const auto wixToClose(   pWinToClose->d_wnum );    1 && DBG( "%s merge %d to %d of %" PR_SIZET, __func__, wixToClose, wixToMergeTo, g_WindowCount() );
    {
@@ -323,7 +323,7 @@ STATIC_FXN void CloseWindow_( PWin pWinToClose, PWin pWinToMergeTo ) {
       if( pFBuf->IsDirty() && pFBuf->FnmIsDiskWritable() && pFBuf->ViewCount() == 1 ) {
          switch( chGetCmdPromptResponse( "yn", -1, -1, "%s has changed!  Save changes (Y/N)? ", pFBuf->Name() ) ) {
             break;default:  Assert( 0 );           // chGetCmdPromptResponse bug or params out of sync
-            break;case 'y': pFBuf->WriteToDisk();  // SAVE
+            break;case 'y': if( !pFBuf->WriteToDisk() ) { return false; }
             break;case 'n':                        // NO SAVE
             break;case -1:  ;                      // NO SAVE
             }
@@ -354,13 +354,13 @@ STATIC_FXN void CloseWindow_( PWin pWinToClose, PWin pWinToMergeTo ) {
    SetWindowIdx( wixToMergeTo );
    SortWinArray();
    SetWindowSetValidView( -1 );
+   return true;
    }
 
 STATIC_FXN bool CloseWnd( PWin pWinToClose ) { 0 && DBG( "%s+ %d of %" PR_SIZET, __func__, pWinToClose->d_wnum, g_WindowCount() );
    for( auto pWin : g__.aWindow ) {
       if( pWinToClose != pWin && WindowsCanBeMerged( pWinToClose, pWin ) ) {
-         CloseWindow_( pWinToClose, pWin );
-         return true;
+         return CloseWindow_( pWinToClose, pWin );
          }
       }
    return false;  // cannot close

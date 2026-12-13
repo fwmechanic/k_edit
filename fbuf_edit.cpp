@@ -1551,9 +1551,8 @@ void FBOP::CopyStream( PFBUF FBdst, COL xDst, LINE yDst, PCFBUF FBsrc, COL xSrcS
    //*** merge & write first line of FBsrc stream [destbuf:srcbuf]
    if( FBsrc ) {
       FBsrc->DupLineForInsert( srcbuf, ySrcStart, xSrcStart, 0 );
-      const auto ixSrcStart( CaptiveIdxOfCol( tws, srcbuf, xSrcStart ) );
-      const auto alen( srcbuf.length() - ixSrcStart + 1 );
-      destbuf.replace( ixDst, alen, srcbuf, ixSrcStart, alen );
+      // A stream may start at the end of a line, including an empty line.
+      destbuf.append( srcbuf, FreeIdxOfCol( tws, srcbuf, xSrcStart ) );
       }
    FBdst->PutLineEntab( yDst, destbuf, stmp );
    AdjMarksForInsertion( FBdst, FBdst, xDst     , yDst     , COL_MAX, yDst     , xSrcEnd-1, yDstLast );

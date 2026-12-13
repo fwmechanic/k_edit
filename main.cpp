@@ -427,14 +427,15 @@ STATIC_FXN bool SaveAllDirtyFilesUserEscaped() {
                case 'n':                         break;        // will ask user about each file in turn
                case -1:                          return rvUSER_ESCAPED;
                case 'a':  ATTR_FALLTHRU;
-               case 'y':  WriteAllDirtyFBufs();  return rvWILL_EXIT;
+               case 'y':  return !WriteAllDirtyFBufs();
                }
             }
          switch( chGetCmdPromptResponse( "yna", -1, -1, "%s has changed!  Save changes (Y/N/A)? ", pFBuf->Name() ) ) {
             default:   Assert( 0 );            return rvUSER_ESCAPED;  // chGetCmdPromptResponse bug or params out of sync
             case -1:                           return rvUSER_ESCAPED;
-            case 'a':  WriteAllDirtyFBufs();   return rvWILL_EXIT;
-            case 'y':  pFBuf->WriteToDisk();   break; // SAVE
+            case 'a':  return !WriteAllDirtyFBufs();
+            case 'y':  if( !pFBuf->WriteToDisk() ) { return rvUSER_ESCAPED; }
+                       break;
             case 'n':                          break; // NO SAVE
             }
          }

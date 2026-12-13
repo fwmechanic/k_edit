@@ -1183,7 +1183,7 @@ public:
    bool           RefreshFailed();
    bool           RefreshFailedShowError();
    int            SyncNoWrite();
-   int            SyncWriteIfDirty_Wrote();
+   [[nodiscard]] bool SyncWriteIfDirty( int *savedCount=nullptr );
    //************ (Internal) LineCount & LineInfo management
 private:
    void           SetLineCount( LINE newlc ) { d_LineCount  = newlc; }

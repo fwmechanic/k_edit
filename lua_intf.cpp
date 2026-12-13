@@ -802,7 +802,7 @@ bool ARG::lua() {
       s_pFbufLuaLog->PutFocusOn();
       return true;
       }
-   WriteAllDirtyFBufs();  // In case any required Lua files are dirty. Pseudofiles are not saved.
+   if( !WriteAllDirtyFBufs() ) { return false; }
    if( !psrc_LuaCtxt_Edit.empty() ) {
       const auto pFBuf( OpenFileNotDir_NoCreate( psrc_LuaCtxt_Edit.c_str() ) );
       if( !pFBuf ) {

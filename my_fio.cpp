@@ -107,16 +107,18 @@ bool fio::WriteOk( int fh, PCVoid pBuffer, size_t bytes ) {
 
 //-----------------
 
-bool MoveFileOk( PCChar pszCurFileName, PCChar pszNewFilename ) {
-   if( rename( pszCurFileName, pszNewFilename ) == 0 ) {
-      // this is the NORMAL exit path, EVEN across drive letters or local <--> NETWORK drives!
-      0 && DBG( "renamed '%s' -> '%s' OK", pszCurFileName, pszNewFilename );
-      return true; // we're all done!
+STATIC_FXN bool ReplaceFileOk( PCChar source, PCChar destination ) {
+#if defined(_WIN32)
+   if( Win32::MoveFileExA( source, destination, MOVEFILE_REPLACE_EXISTING ) ) {
+      return true;
       }
-   if( !CopyFileManuallyOk( pszCurFileName, pszNewFilename ) ) {
-      return false;
-      }
-   return unlinkOk( pszCurFileName );
+   const std::error_code error( Win32::GetLastError(), std::system_category() );
+   const auto condition( error.default_error_condition() );
+   errno = condition.category() == std::generic_category() ? condition.value() : EIO;
+   return false;
+#else
+   return rename( source, destination ) == 0;
+#endif
    }
 
 bool unlinkOk_( PCChar filename, PCChar caller ) {
@@ -126,47 +128,104 @@ bool unlinkOk_( PCChar filename, PCChar caller ) {
    return !err;
    }
 
-bool CopyFileManuallyOk_( PCChar pszCurFileName, PCChar pszNewFilename, PCChar caller ) { DBG( "%s: manually copying", caller );
-   auto cur_FILE( fopen_ptr( pszCurFileName, "rb" ) );
-   if( !cur_FILE ) {  DBG( "%s(%s -> %s) fopen of src FAILED", caller, pszCurFileName, pszNewFilename );
-      return false;
-      }
-   auto new_FILE( fopen_ptr( pszNewFilename, "wb" ) );
-   if( !new_FILE ) {  DBG( "%s(%s -> %s) fopen of dest FAILED", caller, pszCurFileName, pszNewFilename );
-      return false;
-      }
-   char copyBuf[32 * 1024];
-   auto fOk(true);
-   size_t bytesRead;
-   while( (bytesRead=fread( copyBuf, 1, sizeof copyBuf, cur_FILE.get() )) != 0 ) {
-      if( bytesRead != fwrite( copyBuf, 1, bytesRead, new_FILE.get() ) ) {  DBG( "%s(%s, %s) fwrite FAILED", caller, pszCurFileName, pszNewFilename );
-         fOk = false;
-         break;
+STATIC_FXN std::string TempLeaf() {
+   STATIC_VAR std::atomic<uint64_t> s_tempSequence;
+   const auto processId( WL( _getpid, getpid )() );
+   const auto tick( std::chrono::steady_clock::now().time_since_epoch().count() );
+   const auto sequence( s_tempSequence.fetch_add( 1, std::memory_order_relaxed ) );
+   char leaf[96];
+   snprintf( BSOB(leaf), "k-%x-%" PRIx64 "-%" PRIx64 ".tmp", unsigned(processId), uint64_t(tick), sequence );
+   return leaf;
+   }
+
+STATIC_FXN std::string TempSibling( stref destination ) {
+   return std::string( destination.substr( 0, destination.find_last_of(DIRSEP_SRCH_STR) + 1 ) ) + TempLeaf();
+   }
+
+StagedFile::StagedFile( PCChar destination, int mode ) {
+#if defined(_WIN32)
+   // Windows cannot remove an abandoned read-only temporary file.
+   mode = _S_IREAD | _S_IWRITE;
+#endif
+   for( int attempt=0 ; attempt<100 ; ++attempt ) {
+      auto path( TempSibling(destination) );
+      d_fd = openFailed( path.c_str(), O_WRONLY | O_CREAT | O_EXCL, mode );
+      if( d_fd >= 0 ) {
+         d_path = std::move(path);
+         return;
          }
+      if( errno != EEXIST ) { return; }
       }
-   if( ferror( cur_FILE.get() ) ) {
-      DBG( "%s(%s, %s) fread FAILED", caller, pszCurFileName, pszNewFilename );
-      fOk = false;
+   }
+
+StagedFile::~StagedFile() {
+   if( d_fd >= 0 ) { fio::Close( d_fd ); }
+   if( !d_path.empty() ) { unlinkOk( d_path.c_str() ); }
+   }
+
+bool StagedFile::Finish() {
+   if( fio::Fsync( d_fd ) != 0 ) { return false; }
+   return fio::Close( std::exchange(d_fd, -1) ) == 0;
+   }
+
+bool StagedFile::Publish( PCChar destination ) {
+   if( !ReplaceFileOk( d_path.c_str(), destination ) ) { return false; }
+   d_path.clear();
+   return true;
+   }
+
+bool BackupFileOk( PCChar source, PCChar backup, int mode, PCChar bufferName ) {
+   std::error_code ec;
+   // A retry after a failed publish can already have this exact backup.
+   // In that case POSIX rename would leave both hard links in place.
+   if( !std::filesystem::is_symlink(backup, ec) && std::filesystem::equivalent(source, backup, ec) ) {
+      return true;
       }
-   if( fflush( new_FILE.get() ) != 0 || ferror( new_FILE.get() ) ) {
-      DBG( "%s(%s, %s) fflush FAILED", caller, pszCurFileName, pszNewFilename );
-      fOk = false;
+   // Save As must never replace the buffer's original file with a backup
+   // of the destination (e.g. saving doc.bak as doc.txt in bak mode).
+   if( std::filesystem::equivalent( bufferName, backup, ec ) ) {
+      errno = EEXIST;
+      return false;
       }
-   return fOk;
+
+   // Keep the original reachable until the completed save replaces it.
+   // Link to a fresh name so a failed backup also leaves the prior backup intact.
+#if defined(_WIN32)
+   if( !(mode & _S_IWRITE) ) { return CopyFileManuallyOk( source, backup, mode ); }
+#endif
+   const auto linkName( TempSibling(backup) );
+   std::filesystem::create_hard_link( source, linkName, ec );
+   if( !ec ) {
+      if( ReplaceFileOk( linkName.c_str(), backup ) ) {
+         return true;
+         }
+      const auto error( errno );
+      unlinkOk( linkName.c_str() );
+      errno = error;
+      return false;
+      }
+
+   // Some volumes do not support hard links.
+   return CopyFileManuallyOk( source, backup, mode );
+   }
+
+bool CopyFileManuallyOk( PCChar source, PCChar destination, int mode ) {
+   auto input( fopen_ptr( source, "rb" ) );
+   if( !input ) { return false; }
+   StagedFile copy( destination, mode );
+   if( copy.fd() < 0 ) { return false; }
+   char bytes[32 * 1024];
+   while( const auto count = fread( bytes, 1, sizeof bytes, input.get() ) ) {
+      if( !fio::WriteOk( copy.fd(), bytes, count ) ) { return false; }
+      }
+   return !ferror(input.get()) && copy.Finish() && copy.Publish( destination );
    }
 
 tempfile::tempfile( PCChar mode )
    {
-   STATIC_VAR std::atomic<uint64_t> s_tempSequence;
    const auto tempPath( std::filesystem::temp_directory_path() );
-   const auto processId( WL( _getpid, getpid )() );
-   const auto tick( std::chrono::steady_clock::now().time_since_epoch().count() );
    for( auto ix=0 ; ix<100 ; ++ix ) {
-      const auto sequence( s_tempSequence.fetch_add( 1, std::memory_order_relaxed ) );
-      char leaf[96];
-      snprintf( BSOB(leaf), "k-%x-%" PRIx64 "-%" PRIx64 ".tmp", unsigned(processId), uint64_t(tick), sequence );
-      const auto thepath( tempPath / leaf );
-      const auto pathString( thepath.string() );                0 && DBG( "try %d: '%s'", ix, pathString.c_str() );
+      const auto pathString( (tempPath / TempLeaf()).string() );
       const auto fd( openFailed( pathString.c_str(), O_RDWR | O_CREAT | O_EXCL, S_IRWXU ) );
       if( fd != -1 ) {
          d_fh.reset( fdopen( fd, mode ) );

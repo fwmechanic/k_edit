@@ -561,6 +561,16 @@ khelp.html: khelp.txt
 UNITTEST_RUNTGTS = run_krbtree_unittest run_dlink_unittest run_bitvector_unittest run_my_strutils_unittest run_my_fio_unittest run_lua_split_unittest run_file_query_unittest run_unittest_tagfind
 ifndef K_WINDOWS
 UNITTEST_RUNTGTS += run_linux_process_unittest run_os_services_unittest run_file_attribs_unittest
+.PHONY: run_editor_tests
+run_editor_tests: editor_unittest
+	python3 test/editor.py
+
+save_faults_unittest.o: test/save_faults.cpp
+	$(BLD_CXX)
+
+editor_unittest: k save_faults_unittest.o
+	$(CXX) save_faults_unittest.o $(OBJS) _buildtime.o $(LIBS) $(LINK_OPTS_COMMON) \
+	   -Wl,--wrap=write,--wrap=fsync,--wrap=close,--wrap=rename -o $@
 endif
 .PHONY: run_unittests $(UNITTEST_RUNTGTS)
 

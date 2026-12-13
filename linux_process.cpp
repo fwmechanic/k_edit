@@ -792,7 +792,7 @@ bool ARG::compile() {
                     }
       case NULLARG: CompilePty_KillAllJobs();
                     return false;
-      case TEXTARG:{g_CurFBuf()->SyncWriteIfDirty_Wrote();
+      case TEXTARG:{if( !g_CurFBuf()->SyncWriteIfDirty() ) { return false; }
                     DispDoPendingRefreshesIfNotInMacro();
                     const auto cmdCnt( CompilePty_CmdsAsyncExec( StringList( d_textarg.pText ), true ) );
                     Msg( "Queued %d commands", cmdCnt );

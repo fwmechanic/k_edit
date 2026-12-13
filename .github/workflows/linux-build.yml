@@ -29,4 +29,4 @@ jobs:
           sudo apt-get install --yes build-essential libncurses-dev libpcre2-dev libreadline-dev
 
       - name: Build and test
-        run: make -j2 ${{ matrix.configuration.make_args }} k run_unittests
+        run: make -j2 ${{ matrix.configuration.make_args }} k run_unittests run_editor_tests

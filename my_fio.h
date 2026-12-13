@@ -27,6 +27,7 @@
 #include "my_types.h"
 #include <cstdio>
 #include <memory>
+#include <string>
 
 #if defined(_WIN32)
 #include <direct.h>
@@ -89,10 +90,22 @@ public:
    STIL       void     SeekBoF( int fh ) {        Lseek( fh, 0, SEEK_SET ); }
    };
 
-[[nodiscard]] extern bool MoveFileOk( PCChar pszCurFileName, PCChar pszNewFilename );
+// A save owns its sibling temporary file until a successful rename.
+class StagedFile {
+   std::string d_path;
+   int d_fd = -1;
+public:
+   StagedFile( PCChar destination, int mode );
+   ~StagedFile();
+   StagedFile( const StagedFile & ) = delete;
+   StagedFile &operator=( const StagedFile & ) = delete;
+   int fd() const { return d_fd; }
+   [[nodiscard]] bool Finish();
+   [[nodiscard]] bool Publish( PCChar destination );
+   };
 
-#define     CopyFileManuallyOk( pszCurFileName, pszNewFilename )  CopyFileManuallyOk_( pszCurFileName, pszNewFilename, __func__ )
-[[nodiscard]] extern bool CopyFileManuallyOk_( PCChar pszCurFileName, PCChar pszNewFilename, PCChar caller );
+[[nodiscard]] bool BackupFileOk( PCChar source, PCChar backup, int mode, PCChar bufferName );
+[[nodiscard]] bool CopyFileManuallyOk( PCChar source, PCChar destination, int mode );
 
 #define  VERBOSE_READ  1
 

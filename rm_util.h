@@ -36,5 +36,5 @@
 
 #include "my_types.h"
 
-enum { SFMG_OK, SFMG_CANT_MV_ORIG, SFMG_CANT_MK_BAKDIR };
-extern int SaveFileMultiGenerationBackup( PCChar pszFileName, const struct_stat &stat_buf );
+enum { SFMG_OK, SFMG_CANT_BACKUP, SFMG_CANT_MK_BAKDIR };
+extern int SaveFileMultiGenerationBackup( PCChar pszFileName, const struct_stat &stat_buf, PCChar bufferName );

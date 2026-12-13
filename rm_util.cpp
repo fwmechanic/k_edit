@@ -28,7 +28,7 @@
 #include "win32_base.h"
 #endif
 
-int SaveFileMultiGenerationBackup( PCChar pszFileName, const struct_stat &stat_buf ) { enum { SD=0 };
+int SaveFileMultiGenerationBackup( PCChar pszFileName, const struct_stat &stat_buf, PCChar bufferName ) { enum { SD=0 };
    SD && DBG( "SFMG+ '%s'", pszFileName );
    auto dest( std::string(Path::RefDirnm( pszFileName )) + kszBakDirNm );
    auto mkdirLen( dest.length() );
@@ -62,16 +62,15 @@ int SaveFileMultiGenerationBackup( PCChar pszFileName, const struct_stat &stat_b
    else      { bcpy( tbuf, "XlocaltimeX" ); }
    const auto filenameNoPath( Path::RefFnameExt( pszFileName ) );  SD && DBG("SFMG  B '%" PR_BSR "'", BSR(filenameNoPath) );
    dest.append( (DIRSEP_STR + std::string( filenameNoPath ) + "." + tbuf ) );
-  #if defined(_WIN32)
-   unlinkOk( dest.c_str() );
-  #endif
-   if( rename( pszFileName, dest.c_str() ) ) {
-      SD && DBG( "SFMG! [2] mv '%s' -> '%s' failed", pszFileName, dest.c_str() );
+   if( !BackupFileOk( pszFileName, dest.c_str(), stat_buf.st_mode, bufferName ) ) {
+      const auto error( errno );
+      SD && DBG( "SFMG! [2] backup '%s' -> '%s' failed", pszFileName, dest.c_str() );
       if( mkdirLen ) { // something to undo?
          dest.resize( mkdirLen ); // retrieve dirname as ASCIZ
          WL( _rmdir, rmdir )( dest.c_str() ); // undo mkdir
          }
-      return SFMG_CANT_MV_ORIG;
+      errno = error;
+      return SFMG_CANT_BACKUP;
       }
 
    SD && DBG( "SFMG- [0]" );
