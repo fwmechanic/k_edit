@@ -725,7 +725,11 @@ void kGetopt::VErrorOut( PCChar msg ) {
 " -d     don't read .krsrc or the status file at startup\n"
 " -h     this help text\n"
 " -?     this help text\n"
-" -n     force New console\n"
+#ifdef _WIN32
+" -n     force a new console\n"
+#else
+" -n     accepted but has no effect on this platform\n"
+#endif
 " -v     start in no-edit mode: by dflt you cannot make changes to files\n"
 " -e N=V set environment variable N=V within the editor and it's children\n"
 #ifndef _WIN32

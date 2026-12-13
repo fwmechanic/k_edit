@@ -238,7 +238,7 @@ void SwitblInit() {
    addswi( "delims"         , fc.SWIsb( swidDelims     , SetCurDelims    )  _AHELP( "string containing delimiters" ) );
    addswi( "dialogtop"      , fc.SWIi_bv( g_fDialogTop        ) _AHELP( "dialog & status lines placed at top (yes) or bottom (no) of screen" ) );
    addswi( "logcmds"        , fc.SWIi_bv( g_fLogcmds          ) _AHELP( "log non-cursor-movement cmds" ) );
-   addswi( "editreadonly"   , fc.SWIi_bv( g_fEditReadonly     ) _AHELP( "allow (yes) or prevent (no) editing of files which are not writable on disk" ) );
+   addswi( "editreadonly"   , fc.SWIi_bv( g_fEditReadonly     ) _AHELP( WL( "allow editing of files with the read-only attribute", "has no effect on this platform" ) ) );
    addswi( "entab"          , fc.SWI_enum( []()->int { return g_CurFBuf()->Entab(); }, [](int v_){ g_CurFBuf()->SetEntabOk( v_ ); }, entab_enums )     _AHELP( "when lines are modified, convert 0/none,1/leading,2/exoquote,3/all spaces to tabs" ) );
    addswi( "errprompt"      , fc.SWIi_bv( g_fErrPrompt        ) _AHELP( "error message display pauses with \"Press any key...\" prompt" ) );
    addswi( "fastsearch"     , fc.SWIi_bv( g_fFastsearch       ) _AHELP( "use fast search algorithm (when key contains no spaces)" ) );
@@ -281,7 +281,7 @@ void SwitblInit() {
    addswi( "wordwrap"       , fc.SWIi_bv( g_fWordwrap         ) _AHELP( "the editor performs automatic word-wrapping as you type past rmargin" ) );
    addswi( "wordsearch"     , fc.SWIi_bv( g_fWordSearch       ) _AHELP( "non-regex searches only match whole words" ) );
    addswi( "wucminlen"      , fc.SWIi_ci( [](){ return g_iWucMinLen; }, [](int v_){ g_iWucMinLen = v_; }, [](){ return 1; }, [](){ return 32                 ; }, false ) _AHELP( "minimum length of a word for it to qualify for 'word under the cursor' status" ) );
-   addswi( "xlatcp437"      , fc.SWIi_bv( g_fXlatCP437        ) _AHELP( "ncurses conout: xlat CP437-unique chars to UTF-8" ) );
+   addswi( "xlatcp437"      , fc.SWIi_bv( g_fXlatCP437        ) _AHELP( WL( "has no effect on this platform", "translate CP437 display characters to UTF-8 for ncurses" ) ) );
    }
 
 void FBufRead_Assign_Switches( PFBUF pFBuf ) {

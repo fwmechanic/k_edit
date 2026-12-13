@@ -3271,26 +3271,28 @@ AddEdFxn{ name = "runchild", key = "alt+f11", attr = BOXSTR+TEXTARG, help = "run
    , TEXTARG = function( arg ) return runchild( arg.text ) end
    }
 
-AddEdFxn{ name = "sh", attr = NOARG, help = "open shell in dir of current file"
---[[ macro-language equivalent:
-     sh:=arg cwd _spush  \
-             arg meta curfilepath setfile  \
-             arg "NEWSHELL>" runchild  \
-         arg _spop setfile
---]]
-   , NOARG = function( arg )
-             local cwd = GetCwd()
-             local newwd = arg.fbuf:IsPseudo() and PathOf( arg.fbuf:Name() )
-             local switchwd = newwd and #newwd > 0 and cwd:lower() ~= newwd:lower()
-             if switchwd then
-             -- print( "cwd in sh=", GetCwd() )
-                setfile( newwd ) -- set cwd to dir of current file
+if OsName() == "win32" then
+   AddEdFxn{ name = "sh", attr = NOARG, help = "open shell in dir of current file"
+   --[[ macro-language equivalent:
+        sh:=arg cwd _spush  \
+                arg meta curfilepath setfile  \
+                arg "NEWSHELL>" runchild  \
+            arg _spop setfile
+   --]]
+      , NOARG = function( arg )
+                local cwd = GetCwd()
+                local newwd = arg.fbuf:IsPseudo() and PathOf( arg.fbuf:Name() )
+                local switchwd = newwd and #newwd > 0 and cwd:lower() ~= newwd:lower()
+                if switchwd then
+                -- print( "cwd in sh=", GetCwd() )
+                   setfile( newwd ) -- set cwd to dir of current file
+                   end
+                local rv=runchild( "NEWSHELL>" )
+                if switchwd then setfile( cwd ) end
+                return rv
                 end
-             local rv=runchild( "NEWSHELL>" )
-             if switchwd then setfile( cwd ) end
-             return rv
-             end
-   }
+      }
+end
 
 
 print( "runchild is a "..type(runchild) )
@@ -3469,7 +3471,9 @@ do
 end
 
 
-AddEdFxn{ name = "infloop", attr = NOARG, help = "to verify Ctrl+Break handling in Lua", NOARG = function( arg ) Msg("looping: hit Ctrl+break to exit") while true do end end }
+if OsName() == "win32" then
+   AddEdFxn{ name = "infloop", attr = NOARG, help = "to verify Ctrl+Break handling in Lua", NOARG = function( arg ) Msg("looping: hit Ctrl+break to exit") while true do end end }
+end
 
 do
    local caseMenu = { title="Case"      , choices = { default = 1

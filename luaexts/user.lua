@@ -23,16 +23,18 @@ this file should contain all user or host-system customizations
 
 ]]
 
+local win32 = OsName() == "win32"
+
+if win32 then
    add_diff_edfxn( "difg" , ""         , "c:/_tools/diffmerge/sgdm.exe"      , StartGuiProcess )
    add_diff_edfxn( "difk" , ""         , "kdiff3.exe"                        , StartGuiProcess )  -- assumed in PATH as part of TortHg pkg
    add_diff_edfxn( "tc2"  , ""         , "c:/totalcmd/totalcmd.exe /N"       , StartGuiProcess )
 -- add_diff_edfxn( "difg" , "DIFFGUI"  , "c:/klg/bin/windiff.exe"            , StartGuiProcess )
    add_diff_edfxn( "difc" , "DIFFCUI"  , "c:/klg/bin/unxutils/diff.exe -cbB" , runEmbShell     )
    add_diff_edfxn( "difb" , "DIFFCBIN" , "c:/klg/bin/unxutils/cmp.exe -l"    , runEmbShell     )
+end
 
 do
-
-   local k_scripts = "c:/klg/scripts"
 
    local KINIT,kroot,fkroot = GetenvOrNil( "KINIT" ) -- KINIT is set by the editor C++ startup code.
    if KINIT then
@@ -69,20 +71,27 @@ do
          end
       end
 
-      AddInDir( k_scripts, "*.kdb", "*.txt", "home.*", "cpl*.bat" )
+      if win32 then AddInDir( "c:/klg/scripts", "*.kdb", "*.txt", "home.*", "cpl*.bat" ) end
 
       rv[1+#rv] = "%KINIT%"
-      rv[1+#rv] = "%USERPROFILE%"
-      rv[1+#rv] = "%USERPROFILE%/.gitconfig"
-      rv[1+#rv] = "%USERPROFILE%/Mercurial.ini"
-      rv[1+#rv] = "%USERPROFILE%/Application Data/Subversion/config"
-      rv[1+#rv] = "%USERPROFILE%/MP3/*.m3u|"
-      rv[1+#rv] = "%APPDATA%/k_edit"
+      if win32 then
+         rv[1+#rv] = "%USERPROFILE%"
+         rv[1+#rv] = "%USERPROFILE%/.gitconfig"
+         rv[1+#rv] = "%USERPROFILE%/Mercurial.ini"
+         rv[1+#rv] = "%USERPROFILE%/Application Data/Subversion/config"
+         rv[1+#rv] = "%USERPROFILE%/MP3/*.m3u|"
+         rv[1+#rv] = "%APPDATA%/k_edit"
+      else
+         rv[1+#rv] = "$HOME"
+         rv[1+#rv] = "$HOME/.gitconfig"
+      end
       local fwtwiki = "http://fwtwiki.nowhere.com/bin/view/BuildTools/"
       rv[1+#rv] = {"FwTWiki", fwtwiki}
       rv[1+#rv] = {"FwTWiki:ArzProcessorCoreManuals", fwtwiki.."ArzProcessorCoreManuals"}
-      rv[1+#rv] = "%SystemRoot%"
-      rv[1+#rv] = "%SystemRoot%/system32/*.NT"
+      if win32 then
+         rv[1+#rv] = "%SystemRoot%"
+         rv[1+#rv] = "%SystemRoot%/system32/*.NT"
+      end
 
       local GA = GetenvOrNil( "WANDISK_GCCARM" )
       AddInDir( GA, "share/doc/gcc-arm-none-eabi/pdf/*.pdf", "share/doc/gcc-arm-none-eabi/*.txt" )
@@ -90,8 +99,10 @@ do
       local ST,SDT = GetenvOrNil( "WANDISK_TOOLS_WS" ), GetenvOrNil( "WANDISK_DBG_TOOLS_WS" )
       AddInDir( ST, "ARC/MetaWare/arc/docs/pdf/*.txt", "ARC/MetaWare/arc/docs/pdf/*.pdf" )
       AddInDir( SDT and (SDT ~= ST) and SDT, "ARC/MetaWare/arc/docs/pdf/*.txt", "ARC/MetaWare/arc/docs/pdf/*.pdf" )
-      AddInDir( "c:/program files/accurev/doc", "*.txt", "*.pdf" )
-      AddInDir( "e:/_downloads/ARC/ARC700-manual-set", "*.pdf" )
+      if win32 then
+         AddInDir( "c:/program files/accurev/doc", "*.txt", "*.pdf" )
+         AddInDir( "e:/_downloads/ARC/ARC700-manual-set", "*.pdf" )
+      end
       return rv
       end
 
@@ -177,13 +188,15 @@ AddEdStringFxn( "googlecode"     , URL_GoogleCode    )
 AddEdStringFxn( "adv"            , URL_GoogAdvRider  )
 AddEdStringFxn( "ab"             , URL_MobiSrchAB    , "alt+7" )
 
-local function frhed(fn) StartGuiProcess( '"c:/_tools/frhed/frhed.exe" ' .. fn ) end
-AddEdFxn{ name = "hex"                                                       ,
-          help = "open named or current file in hex editor (frhed)"          ,
-          attr = BOXSTR+TEXTARG+NOARG                                        ,
-          TEXTARG = function( arg ) return frhed( arg.text ) end             ,
-          NOARG   = function( arg ) return frhed( GetCurrentFilename() ) end ,
-        }
+if win32 then
+   local function frhed(fn) StartGuiProcess( '"c:/_tools/frhed/frhed.exe" ' .. fn ) end
+   AddEdFxn{ name = "hex"                                                       ,
+             help = "open named or current file in hex editor (frhed)"          ,
+             attr = BOXSTR+TEXTARG+NOARG                                        ,
+             TEXTARG = function( arg ) return frhed( arg.text ) end             ,
+             NOARG   = function( arg ) return frhed( GetCurrentFilename() ) end ,
+           }
+end
 
 do
    local googMenu = {
@@ -354,7 +367,7 @@ AddEdFxn{ name = "ww", help = "Workspace Wildcards", attr = NOARG+TEXTARG+BOXSTR
       end
    }
 
-do
+if win32 then
 
    -- rc_ = "rare choice ..."
 

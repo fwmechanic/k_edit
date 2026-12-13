@@ -21,14 +21,17 @@ class EditorTest(unittest.TestCase):
         self.doc = self.root / "doc.txt"
         self.doc.write_bytes(b"original\n")
 
-    def edit(self, macro, fault="", target="doc.txt", wait_for=None, respond=None):
+    def edit(self, macro, fault="", target="doc.txt", wait_for=None, respond=None,
+             normal_startup=False):
         # Replacement history and cursor positions persist across invocations.
         home = tempfile.mkdtemp(dir=self.root)
         env = dict(HOME=home, XDG_CACHE_HOME=home,
                    TERM="xterm-256color", PATH="/usr/bin:/bin", K_TEST_FAIL=fault)
         master, slave = pty.openpty()
         try:
-            args = [EDITOR, "-d", "-I", "ncurses", "-x", "begfile begline " + macro, target]
+            # The startup Lua filename follows the executable name (k.luaedit).
+            args = [Path("k").resolve()] if normal_startup else [EDITOR, "-d"]
+            args.extend(["-I", "ncurses", "-x", "begfile begline " + macro, target])
             if wait_for:
                 # Wait for a specific prompt or job result before sending keys.
                 with subprocess.Popen(args, cwd=self.root, env=env, stdin=slave, stdout=slave,
@@ -59,6 +62,21 @@ class EditorTest(unittest.TestCase):
             os.close(slave)
             os.close(master)
         self.assertEqual(list(self.root.rglob("k-*.tmp")), [])
+
+    def test_linux_command_help(self):
+        self.edit('arg "<CMD-SWI-Keys>" setfile meta arg arg "help.txt" setfile exit',
+                  normal_startup=True)
+        text = (self.root / "help.txt").read_text(encoding="latin1")
+        # Host names and paths in the header and current-file macros can contain "Windows".
+        entries = "\n".join(line for line in text.partition(" Switches\n")[2].splitlines()
+                            if not line.startswith("curfile"))
+        self.assertRegex(entries, r"(?m)^cliptext +: .*system clipboard")
+        self.assertRegex(entries, r"(?m)^shex +: .*xdg-open")
+        # Include commands from Lua and the bundled .krsrc in this check.
+        for name in ("fromxclip", "toxclip", "ff", "newhelp"):
+            self.assertRegex(entries, rf"(?m)^{name} +:")
+        self.assertNotRegex(entries, r"(?i)\b(?:windows|win32|shellexecute)\b|ctrl\+break|\.exe\b")
+        self.assertNotRegex(entries, r"(?m)^(?:fromwinclip|towinclip|dv|gv|infloop|rare) +:")
 
     def test_undo_across_equal_size_and_timestamp_saves(self):
         self.doc.write_bytes(b"foo\n")

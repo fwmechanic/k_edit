@@ -147,10 +147,7 @@
 
    netstat:=comf arg "netstat -o -n -a" compile
    tree:=comf arg "tree" compile
-   treef := comf arg "tree /f" compile
    # dif := comf arg "dif" compile
-   dv    := arg "GUI> dbgview.exe" runchild
-   gv    := arg "CON> c:/klg/scripts/gv.bat" runchild
    anno  := arg "EMBSHELL> svn annotate $%" runchild
    shenv := arg "EMBSHELL> set" runchild
    #csort:alt+8
@@ -194,9 +191,6 @@
    cy:=cancel arg "case:YES" show_asgn
    cn:=cancel arg "case:NO"  show_asgn
 
-   um:=cancel arg "usemouse:YES" show_asgn
-   nm:=cancel arg "usemouse:NO"  show_asgn
-
    tell_loop:= :>again tell =>again
 
    restcur:alt+center
@@ -222,8 +216,6 @@
    mak:=arg "*.mak" find
 
    tree:=arg "." find
-
-   endlesstree:= :>start tree waitcompiledone =>start
 
    # all:=arg "*" find
    # foo:=arg "foo" find
@@ -365,7 +357,6 @@
 
    repeat:ctrl+enter
    #recordvalue:ctrl+@
-   go:=arg "Testing: hit <ctrl+break> to break out" message :>begin recordvalue =>begin
    # test mfgrep
    #recordvalue:=arg "cache:no" assign arg "mov" mfgrep
 
@@ -643,6 +634,14 @@
    pseudomenu:alt+,
 
 [os.win32]
+   dv    := arg "GUI> dbgview.exe" runchild
+   gv    := arg "CON> c:/klg/scripts/gv.bat" runchild
+   treef := comf arg "tree /f" compile
+   endlesstree:= :>start tree waitcompiledone =>start
+   um:=cancel arg "usemouse:YES" show_asgn
+   nm:=cancel arg "usemouse:NO"  show_asgn
+   go:=arg "Testing: hit <ctrl+break> to break out" message :>begin recordvalue =>begin
+
    # Windows OEM charset:
    # 0xF9 (centered dot, strong)
    # 0xFA (centered dot, faint)

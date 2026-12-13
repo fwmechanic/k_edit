@@ -28,6 +28,7 @@
 # [space] always enabled
 # #       disabled
 # w       enabled for Win32 only
+# x       enabled for Linux only
 # s       has string edit (GTS) function
 
 # name of function in editor (seen by user)
@@ -52,7 +53,8 @@ s cancel       cancel                    BOXARG + STREAMARG + NOARG + LINEARG + 
 # cc           cc                        NOARG        , Interactive color selection
 s cdelete      cdelete        MODIFIES+CURSORFUNC     , Deletes prev character, excluding line breaks. If cursor is in column 1, Cdelete move cursor to end of previous line
 # cfx          cfx                       BOXSTR + TEXTARG, tester for StrSubstituterGenerator and CFX_to_SSG
-  cliptext     cliptext                  KEEPMETA+NOARG+NULLARG , Like lasttext, except Windows Clipboard data is inserted on dialog line
+w cliptext     cliptext                  KEEPMETA+NOARG+NULLARG , Insert the first line of the Windows Clipboard into the dialog line
+x cliptext     cliptext                  KEEPMETA+NOARG+NULLARG , Insert the first line of the system clipboard into the dialog line
   compile      compile                   BOXSTR + NOARG + TEXTARG + NULLARG
   copy         copy                      BOXARG + MARKARG + NUMARG + NULLEOL + STREAMARG + NOARG + LINEARG + TEXTARG , Copies cursor line to clipboard
 # csort        csort                     BOXARG + LINEARG
@@ -166,11 +168,12 @@ s sdelete      sdelete        MODIFIES + BOXARG + STREAMARG + NOARG + LINEARG + 
   searchlog    searchlog                 NOARG+TEXTARG , Switch to <searchlog>
   selcmd       selcmd         MODIFIES + NULLEOL + TEXTARG + BOXARG + STREAMARG + LINEARG
   setenv       setenv                    TEXTARG + BOXARG + LINEARG
-  seteol       seteol                    NOARG + NULLARG , 1xarg: set UNIX EOL mode 2xarg: set DOS EOL mode
+  seteol       seteol                    NOARG + NULLARG , Use LF line endings with zero or one Arg, CRLF with two or more
   setfile      setfile                   NOARG + NULLARG + TEXTARG + BOXSTR + BOXARG + LINEARG, Switch to another (TEXTARG/BOXSTR) file, 2xArg: save curfile [as TEXTARG], 3xArg: save all files and tmpfile
   setwindow    setwindow                 NOARG + NULLARG
 # shell        shell                     BOXARG + NULLEOL + NOARG + LINEARG + TEXTARG
-  shex         shex                      BOXSTR + TEXTARG , execute arg string with Win32's ShellExecute's default verb
+w shex         shex                      BOXSTR + TEXTARG , Run the default Windows ShellExecute action for a file or URL
+x shex         shex                      BOXSTR + TEXTARG , Open a file or URL with xdg-open
 s sinsert      sinsert        MODIFIES + BOXARG + STREAMARG + NOARG + LINEARG + NULLARG
 # stream       stream                    STREAMARG , test StreamArgToString
 # strftime     strftime                  TEXTARG , strftime
