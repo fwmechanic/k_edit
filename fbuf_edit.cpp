@@ -1636,7 +1636,7 @@ STIL void rdNoiseAllc() { DisplayNoise( kszRdNoiseAllc ); }
 STIL void rdNoiseRead() { DisplayNoise( kszRdNoiseRead ); }
 STIL void rdNoiseScan() { DisplayNoise( kszRdNoiseScan ); }
 
-bool FBUF::ReadDiskFileFailed( int hFile ) {
+bool FBUF::ReadDiskFileFailed( int hFile, bool quiet ) {
    MainThreadPerfCounter pc;
    MakeEmpty();
    rdNoiseSeek();
@@ -1644,12 +1644,12 @@ bool FBUF::ReadDiskFileFailed( int hFile ) {
    {
    auto fileBytes( fio::SeekEoF( hFile ) );         0 && DBG( "fio::SeekEoF returns %8" WL( PR__i64 "u", "ld" ), fileBytes );
    if( fileBytes < 0 ) {
-      ErrorDialogBeepf( "Unable to determine file size: %s", strerror(errno) );
+      if( !quiet ) { ErrorDialogBeepf( "Unable to determine file size: %s", strerror(errno) ); }
       return true;
       }
    fio::SeekBoF( hFile );
    if( fileBytes > UINT_MAX || fileBytes >= SIZE_MAX ) {
-      Msg( "File too large to read" );
+      if( !quiet ) { Msg( "File too large to read" ); }
       return true;
       }
    rdNoiseAllc();
@@ -1664,7 +1664,7 @@ bool FBUF::ReadDiskFileFailed( int hFile ) {
    rdNoiseRead();
    if( !fio::ReadOk( hFile, fileBuf, fileBytes ) ) {
       Free0( fileBuf );
-      ErrorDialogBeepf( "Read NOT OK!" );
+      if( !quiet ) { ErrorDialogBeepf( "Read NOT OK!" ); }
       return true;
       }
    //--------------------------------------------------------------------------------------------------------
@@ -1699,7 +1699,7 @@ bool FBUF::ReadDiskFileFailed( int hFile ) {
          const auto bytes( static_cast<size_t>(fileBytes) - sizeof(BoM_UTF16) );
          if( bytes % sizeof(wchar_t) != 0 ) {
             Free0( fileBuf );
-            ErrorDialogBeepf( "Incomplete UTF-16 code unit in '%s'", Name() );
+            if( !quiet ) { ErrorDialogBeepf( "Incomplete UTF-16 code unit in '%s'", Name() ); }
             return true;
             }
          // The UINT_MAX file limit bounds this count to INT_MAX. The file
@@ -1717,7 +1717,7 @@ bool FBUF::ReadDiskFileFailed( int hFile ) {
          if( units && (!outputBytes || convert( converted, outputBytes ) != outputBytes) ) {
             Free0( converted );
             Free0( fileBuf );
-            ErrorDialogBeepf( "Cannot convert UTF-16 file '%s'", Name() );
+            if( !quiet ) { ErrorDialogBeepf( "Cannot convert UTF-16 file '%s'", Name() ); }
             return true;
             }
          if( converted ) { FreeUp( fileBuf, converted ); }
@@ -1771,7 +1771,7 @@ bool FBUF::ReadDiskFileFailed( int hFile ) {
                std::max( capacity * 1.125, capacity + FileReadLineHeadSpace ), capacity * 8 );
             if( curLineNum == MAX_LINES ) {
                MakeEmpty();
-               ErrorDialogBeepf( "Too many lines in '%s'", Name() );
+               if( !quiet ) { ErrorDialogBeepf( "Too many lines in '%s'", Name() ); }
                return true;
                }
             const LINE newLineCntEstimate = std::min<double>( MAX_LINES, next );

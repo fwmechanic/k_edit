@@ -20,6 +20,9 @@
 #include "ed_main.h"
 #include "fname_gen.h"
 #include "my_fio.h"
+#if !defined(_WIN32)
+#include <filesystem>
+#endif
 
 #if      FBUF_TREE
    GLOBAL_VAR RbTree * g_FBufIdx;
@@ -388,51 +391,69 @@ bool FBUF::private_RemovedFBuf() { // adjusts g_CurFBuf() as necessary: does NOT
    return false;
    }
 
-// Makes the file specified by this the current file and displays it in the
-// active window.  The file is moved to the top of the file instance list for
-// the active window (its file history).
-//
-PView FBUF::PutFocusOn() { enum { SD=0 };           SD && DBG( "%s+ %s", __func__, this->Name() );
-   {
-   bool fContentChanged;                            SD && DBG( "%s+ %s %sHasLines %sIsAutoRead", __func__, this->Name(), this->HasLines()?"":"!", this->IsAutoRead()?"":"!" );
-   if( !this->HasLines() || this->IsAutoRead() ) {
-      if( this->ReadDiskFileAllowCreateFailed() ) { // content read (wildcard buffer expansion=FBufRead_Wildcard->ExpandWildcard) failed?
-         // 20110917 made this change (comment out DeleteAllViewsOntoFbuf)...
-         // does not break -c (cleanup) mode.  WHY?:
-         // 20050316 don't _always_ want a "failure to open a file" to result in
-         // ZAPing the View which was used to attempt to open the file; maybe
-         // it's on a network drive which "blinked-out" and will be back very
-         // soon?  Or maybe it's a build-output file which doesn't exist because
-         // the last build attempt failed (but I will want to look at it in a
-         // few seconds)?
-         DeleteAllViewsOntoFbuf( this );
-         return nullptr;
-         }                                          SD && DBG( "%s+ %s %sHasLines %sIsAutoRead", __func__, this->Name(), this->HasLines()?"":"!", this->IsAutoRead()?"":"!" );
-      fContentChanged = true;
+// Only try a disk buffer once, even if another entry now links to it.
+// Resolve the saved path quietly and keep its View intact on failure.
+PView FBUF::FocusFromHistory( HistoryScan &attempted, bool changed ) {
+   auto target = this;
+   Path::str_t resolved;
+  #if !defined(_WIN32)
+   if( !HasLines() && FnmIsDiskWritable() ) {
+      std::error_code error;
+      resolved = std::filesystem::canonical( Name(), error ).string();
+      if( error ) { return nullptr; }
+      if( !NameMatch( resolved ) ) {
+         if( const auto other = FindFBufByName( resolved ) ) { target = other; }
+         }
       }
-   else {
-      const auto fSyncUpdated( this->SyncNoWrite() > 0 );
-      fContentChanged = fSyncUpdated;
+  #endif
+   if( !attempted.insert( target ).second ) { return nullptr; }
+   if( target->HasLines() && !target->IsAutoRead() ) {
+      // Rebinding the window before callbacks must not suppress GETFOCUS.
+      if( changed ) { return target->FocusLoaded( target->SyncNoWrite() > 0 ); }
+      return target->PutFocusOn();
       }
-   if( !fContentChanged && g_CurFBuf() == this ) {  // fileAlreadyHasView?
-      Assert( g_CurView() && g_CurView()->FBuf() == this );
-      g_CurView()->PutFocusOn();  // necessary for all_window_WUC_hiliting to unhilite when switching windows
+   const auto path( resolved.empty() ? target->Name() : resolved.c_str() );
+   if( !target->FBufReadOk( ReadMode::History, path ) ) { return nullptr; }
+   // An atomic save must replace the symlink target, leaving the link intact.
+   if( !resolved.empty() && !target->NameMatch( resolved ) ) { target->ChangeName( resolved ); }
+   return target->FocusLoaded( true );
+   }
+
+PView FBUF::PutFocusOn() {
+   const bool needsRead( !HasLines() || IsAutoRead() );
+   if( needsRead && !FBufReadOk( ReadMode::Prompt ) ) {
+      // A failed open does not invalidate any remembered View.
+      if( !ViewCount() ) { private_RemovedFBuf(); }
+      return nullptr;
+      }
+   const bool contentChanged( needsRead || SyncNoWrite() > 0 );
+   // Startup can preload a file (e.g. .krsrc) without setting its type
+   // or its curfile macros. It still needs a full first activation.
+   if( !contentChanged && GetFTypeSettings() && g_CurFBuf() == this
+       && g_CurView() && g_CurView()->FBuf() == this ) {
+      g_CurView()->PutFocusOn();
       return g_CurView();
-      }                                             SD && DBG( "%s is %s will be %s", __func__, g_CurFBuf()?g_CurFBuf()->Name():"", this->Name() );
-   g_UpdtCurFBuf( this ); //##########################################################################
-   // Assert( this == g_CurFBuf() );
-   FBOP::CurFBuf_AssignMacros_RsrcLd(); // note that some assignments map to g_CurFBuf() so g_UpdtCurFBuf( this ) above is an absolute prerequisite
+      }
+   return FocusLoaded( contentChanged );
+   }
+
+PView FBUF::FocusLoaded( bool contentChanged ) {
+   // File type and resource lookup can call Lua. Publish the matching
+   // View and FBUF together, but initialize highlighting after SetFType.
+   const auto view( SelectView() );
+   g_UpdtCurFBuf( this );
+   FBOP::CurFBuf_AssignMacros_RsrcLd();
+   if( g_CurView() != view || g_CurFBuf() != this ) { return nullptr; }
    if( d_fNeverReceivedFocus ) {
       SetTabWidth( g_iTabWidth );
       }
-   if( fContentChanged ) {
+   if( contentChanged ) {
       CalcIndent();
       }
-   }
-   const auto pCurView( this->PutFocusOnView() );
+   view->PutFocusOn();
    DispNeedsRedrawCurWin();
-   LuaCtxt_ALL::call_EventHandler( "GETFOCUS" );    SD && DBG( "%s- %s", __func__, this->Name() );
-   return pCurView;
+   LuaCtxt_ALL::call_EventHandler( "GETFOCUS" );
+   return g_CurView() == view && g_CurFBuf() == this ? view : nullptr;
    }
 
 PFBUF FindFBufByName( stref name ) {
@@ -696,7 +717,6 @@ bool ARG::refresh() {
                       }
                    KillTheCurrentView();
                    DispNeedsRedrawAllLinesAllWindows();
-                   SetWindowSetValidView( -1 );
                    return true;
     case TEXTARG:  {
                    const auto rv( RmvFileByName( d_textarg.pText ) );
@@ -992,7 +1012,7 @@ void FBOP::CurFBuf_AssignMacros_RsrcLd() { enum{SD=0};
    DefineStrMacro( "curfileext" , Path::RefExt  ( fb->Namestr() ) );
    DefineStrMacro( "curfilepath", Path::RefDirnm( fb->Namestr() ) );  SD && DBG( "%s SetFType()+", __func__ );
    fb->SetFType();                                                    SD && DBG( "%s SetFType()-", __func__ );
-   if( !fb->IsRsrcLdBlocked() ) { // ONLY AFTER curfile, curfilepath, curfilename, curfileext assigned:
+   if( fb == g_CurFBuf() && !fb->IsRsrcLdBlocked() ) { // ONLY AFTER curfile, curfilepath, curfilename, curfileext assigned:
       const auto ftype( fb->FTypeName() );                            SD && DBG( "%s '%" PR_BSR "' '%s' =======", __func__, BSR(ftype), fb->Name() );
       RsrcFileLdSectionFtype( ftype );
       }                                                               SD && DBG( "%s- '%s'", __func__, fb->Name() );
@@ -1002,8 +1022,6 @@ STATIC_FXN Path::str_t xlat_fnm( PCChar pszName ) {
    auto rv( CompletelyExpandFName_wEnvVars( pszName ) );
    if( rv.empty() ) {
       ErrorDialogBeepf( "Cannot access %s - %s", pszName, strerror( errno ) );
-      const auto fb( FindFBufByName( pszName ) );
-      if( fb ) { DeleteAllViewsOntoFbuf( fb ); }
       }
    return rv;
    }
@@ -1044,9 +1062,10 @@ PFBUF OpenFileNotDir_( PCChar pszName, bool fCreateOk ) { enum { SD=0 }; // heav
          }
       pFBuf = AddFBuf( pFnm );
       }
-   if( !pFBuf->HasLines() && pFBuf->ReadDiskFileAllowCreateFailed( fCreateOk ) ) {
+   if( !pFBuf->HasLines() && (fCreateOk ? pFBuf->ReadDiskFileCreateSilentlyFailed()
+                                       : pFBuf->ReadDiskFileNoCreateFailed()) ) {
                                                          SD && DBG( "OFND! !rd '%s'", pFnm );
-      DeleteAllViewsOntoFbuf( pFBuf );
+      if( !pFBuf->ViewCount() ) { pFBuf->UnlinkAllViews(); }
       return nullptr;
       }
                                                          SD && DBG( "OFND- ok  '%s'", pFnm );
@@ -1299,12 +1318,11 @@ STATIC_FXN bool DontRecreateDeletedFile( stref fnm ) {
    return false;
    }
 
-bool FBUF::FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently ) {
+bool FBUF::FBufReadOk( ReadMode mode, PCChar historyPath ) {
+   const bool history( mode == ReadMode::History );
    0 && VERBOSE_READ && DBG( "FRd+ %s", Name() );
 // if( !Interpreter::Interpreting() )  20061003 klg commented out since calling mfgrep inside a macro (as I'm doing now) hides this, which I don't want.
-      {
-      DialogLdFile( Name() );
-      }
+   if( !history ) { DialogLdFile( Name() ); }
    d_EolMode = platform_eol;                                   0 && DBG( "%s+ %s'", FUNC, Name() );
    if( FnmIsLogicalWildcard( Namestr() ) ) {                   0 && DBG( "%s+ %s' FnmIsLogicalWildcard", FUNC, Name() );
       return FBufRead_Wildcard( this );
@@ -1316,33 +1334,30 @@ bool FBUF::FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently ) {
       return Msg( "%s failed! FnmIs!DiskWritable", __func__ );
       }
   #if defined(_WIN32)
-   // scenario: WinNT filesystems are case-preserving but case-insensitive
-   // user edits file in K, then later renames it, changing only case of name
-   // user opens in K, retrieves old-cased nm from state file, edits and saves, writing to old-cased name :-(
-   const auto canonFnm( Path::CanonizeCase( Name() ) );
-   if( !eq( canonFnm, Namestr() ) ) { // NB: CASE-SENSITIVE equality-check intended here!
-       ChangeName( canonFnm.c_str() );
-       }
+   const auto canonFnm( Path::CanonizeCase( history ? historyPath : Name() ) );
+   const auto path( canonFnm.c_str() );
   #else
-   // Linux filesys is case-sensitive so this scenario cannot happen
+   const auto path( history ? historyPath : Name() );
   #endif
-   //###########  disk file read !!!
    rdNoiseOpen();
    DisplayNoiseBlanker dblank;
    int hFile;
-   const bool creating( fio::OpenFileFailed( &hFile, Name(), false ) );
+   const bool creating( fio::OpenFileFailed( &hFile, path, false ) );
    if( creating ) {
+      // An unavailable automount can look just like a missing file.
+      // Automatic recovery never creates files or asks to create them.
+      if( history ) { return false; }
       if( errno != ENOENT ) {
          return Msg( "Cannot open %s - %s", Name(), strerror( errno ) );
          }
       // SW_BP;
-      if( !fAllowDiskFileCreate ) {  DBG( "FRd! create !allowed" );
+      if( mode == ReadMode::Existing ) {  DBG( "FRd! create !allowed" );
          return false;
          }
       if( DontRecreateDeletedFile( Namesr() ) ) {  DBG( "FRd! policy denied create of %s", Name() );
          return false;
          }
-      if( !fCreateSilently && !ConIO::Confirm( Sprintf2xBuf( "%s does not exist. Create? ", Name() ) ) ) {  DBG( "FRd! user denied create of %s", Name() );
+      if( mode == ReadMode::Prompt && !ConIO::Confirm( Sprintf2xBuf( "%s does not exist. Create? ", Name() ) ) ) {  DBG( "FRd! user denied create of %s", Name() );
          return false;
          }
       if( fio::OpenFileFailed( &hFile, Name(), false, DFLT_TEXTFILE_CREATE_MODE ) ) {
@@ -1354,13 +1369,18 @@ bool FBUF::FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently ) {
    FileStat loaded;
    if( !loaded.Refresh( hFile ) ) {
       fio::Close( hFile );
-      return Msg( "Cannot inspect %s", Name() );
+      if( !history ) { Msg( "Cannot inspect %s", Name() ); }
+      return false;
       }
    if( creating && !loaded.d_Filesize ) {
       PutLineRaw( 0, "" );
       }
    else {
-      if( ReadDiskFileFailed( hFile ) ) {
+      const bool refresh( HasLines() );
+      if( ReadDiskFileFailed( hFile, history ) ) {
+         fio::Close( hFile );
+         // Keep an unread history buffer unloaded so a later open retries.
+         if( !refresh ) { return false; }
          DBG( "FRd! ReadDiskFile failed" );
          //---------------------------------------------------------------------
          // This is a little wierd.  While creating and testing the
@@ -1385,7 +1405,6 @@ bool FBUF::FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently ) {
          UnDirty();  // MUST do this otherwise the refresh inserts a prompt
          //---------------------------------------------------------------------
          FlushKeyQueuePrimeScreenRedraw();
-         fio::Close( hFile );
          return false;
          }
       // if( !Interpreter::Interpreting() )  20061003 klg commented out since calling mfgrep inside a macro (as I'm doing now) hides this, which I don't want.
@@ -1395,6 +1414,7 @@ bool FBUF::FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently ) {
    fio::Close( hFile );
    ClrNoEdit();
   #if defined(_WIN32)
+   if( !eq( canonFnm, Namestr() ) ) { ChangeName( canonFnm ); }
    if( IsFileReadonly( Name() ) ) {
       VERBOSE_READ && DBG( "FRd: is RO_FILE" );
       SetDiskRO();

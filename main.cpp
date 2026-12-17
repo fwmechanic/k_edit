@@ -57,6 +57,8 @@ STATIC_FXN bool SwitchToNextCmdlineFile() {
             }
          return true;
          }                         0 && DBG( "%s failed %s", FUNC, pNxtArg );
+      // A failed argument must not abort the next file's Lua hooks.
+      if( CMD_ABEND == ExecutionHaltRequested() ) { ClrExecutionHaltRequest(); }
       }
    return false;
    }
@@ -138,7 +140,7 @@ STATIC_FXN void InitNewView_File( PChar viewPersistentText ) {
       }
    else {
      #if !defined(_WIN32)
-      if( fnm.starts_with( "/tmp/" ) && !FileAttribs( vp.filename ).Exists() ) {
+      if( fnm.starts_with( "/tmp/" ) && !FileAttribs( vp.filename ).Exists() && errno == ENOENT ) {
          return;
          }
      #endif
@@ -280,7 +282,9 @@ STATIC_FXN void RecoverFromStateFile( FILE *ifh ) { enum {SD=0};
          }
       }
    DLINK_JOIN( cvh, tmpVHd, d_dlinkViewsOfWindow );
-   cvh.front()->PutFocusOn();
+   // A saved View may be offline. Defer viewport adjustment and the
+   // focus timestamp until we actually select a readable file.
+   g_UpdtCurFBuf( cvh.front()->FBuf() );
    if( s_ForgetAbsentFiles.logfb ) {
        s_ForgetAbsentFiles.logfb->Undo_Reinit();
        s_ForgetAbsentFiles.logfb->UnDirty();
@@ -343,16 +347,11 @@ void WriteStateFile() {
 STATIC_FXN void InitFromStateFile() { enum {SD=0};    SD && DBG( "%s+", FUNC );
    RecoverFromStateFile();
    SetWindow0();                                      SD && DBG( "%s %" PR_SIZET " windows", FUNC, g_WindowCount() );
-   if( !SwitchToNextCmdlineFile()
-       && USER_INTERRUPT == ExecutionHaltRequested()
-     ) {
+   if( !SwitchToNextCmdlineFile() && USER_INTERRUPT == ExecutionHaltRequested() ) {
       EditorExit( 1, false );
       }
-   for( auto iw(0) ; iw < g_WindowCount() ; ++iw ) {  SD && DBG( "%s Win[%d]", FUNC, iw );
-      SetWindowSetValidView( iw );
-      }                                               SD && DBG( "%s back to Win[0]", FUNC );
-   SetWindowSetValidView( 0 );  // so global ops work on this window's View list
-   SD && DBG( "%s-", FUNC );
+   // State recovery merges the saved histories into a single window.
+   SetWindowSetValidView( 0 );
    }
 
 //*************************************************************************************************

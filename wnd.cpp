@@ -366,26 +366,30 @@ STATIC_FXN bool CloseWnd( PWin pWinToClose ) { 0 && DBG( "%s+ %d of %" PR_SIZET,
    return false;  // cannot close
    }
 
-// SetWindowSetValidView is used to prep (ensure validity, i.e. displayability of) the window's current View+FBUF
-// note that it is used at editor startup to discard any leading filenames (whether from cmdline or history), as
-// well as when switching between windows post-startup
-//
-void SetWindowSetValidView( int widx ) { enum { SD=0 };
+// Saved Views already identify their FBUFs. Reinterpreting a name as a
+// command-line argument here can fail in path expansion before open().
+// A failed history read leaves the list untouched. Only success moves a
+// View to the front, so each candidate is tried at most once.
+void SetWindowSetValidView( int widx ) {
    if( WidxInRange( widx ) ) {
       SetWindowIdx( widx );
       }
-   const auto  iw( g_CurWindowIdx() );
-   const auto  pWin( g_CurWin() );
-         auto &vh( g_CurViewHd() );            SD && DBG( "%s Win[%" PR_SIZET "]", __func__, iw );
-   for( auto try_(0); !vh.empty(); ++try_ ) {
-      const auto fb( vh.front()->FBuf() );     SD && DBG( "%s try %d=%s", __func__, try_, fb->Name() );
-      if( fChangeFile( fb->Name() ) ) {        SD && DBG( "%s try %d successful!", __func__, try_ );  // fb->PutFocusOn() also works
-         Assert( g_CurView() != nullptr );
-         return;
-         }
-      }                                        SD && DBG( "%s Win[%" PR_SIZET "] giving up, adding %s", __func__, iw, kszNoFile );
-   fChangeFile( kszNoFile );
-   Assert( g_CurView() != nullptr );
+   // The previous buffer may already be gone. Rebind before any Lua
+   // pseudofile reader can ask for the current buffer.
+   if( !g_CurView() ) {
+      auto logView = new View( s_pFbufLog, g_CurWinWr() );
+      DLINK_INSERT_FIRST( g_CurViewHd(), logView, d_dlinkViewsOfWindow );
+      }
+   const auto first( g_CurView() );
+   const bool changed( first->FBuf() != g_CurFBuf() );
+   g_UpdtCurFBuf( first->FBuf() );
+   FBUF::HistoryScan attempted;
+   DLINKC_FIRST_TO_LASTA( g_CurViewHd(), d_dlinkViewsOfWindow, view ) {
+      if( view->FBuf()->FocusFromHistory( attempted, changed ) ) { return; }
+      // A Lua callback may have selected a different View during focus.
+      if( g_CurView() != first ) { return; }
+      }
+   s_pFbufLog->PutFocusOn();
    }
 
 void SetWindowSetValidView_( PWin pWin ) {

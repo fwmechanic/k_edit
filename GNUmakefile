@@ -570,7 +570,7 @@ save_faults_unittest.o: test/save_faults.cpp
 
 editor_unittest: k save_faults_unittest.o
 	$(CXX) save_faults_unittest.o $(OBJS) _buildtime.o $(LIBS) $(LINK_OPTS_COMMON) \
-	   -Wl,--wrap=write,--wrap=fsync,--wrap=close,--wrap=rename -o $@
+	   -Wl,--wrap=open,--wrap=read,--wrap=__read_chk,--wrap=write,--wrap=fsync,--wrap=close,--wrap=rename -o $@
 endif
 .PHONY: run_unittests $(UNITTEST_RUNTGTS)
 

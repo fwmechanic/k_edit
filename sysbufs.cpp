@@ -164,8 +164,9 @@ bool ARG::files() {  // bound to alt+f2
       return Msg( "not enough files" );
       }
    0 && DBG( "%s: [0]=%s, [1]=%s", __func__, pFBufs[0]->Name(), pFBufs[1]->Name() );
-   pFBufs[1]->PutFocusOn();
-   pFBufs[0]->PutFocusOn();
+   FBUF::HistoryScan attempted;
+   pFBufs[1]->FocusFromHistory( attempted );
+   pFBufs[0]->FocusFromHistory( attempted );
    MsgClr();
    return true;
    }

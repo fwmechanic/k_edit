@@ -59,6 +59,7 @@ STATIC_FXN LINE FindRsrcTag( stref srKey, PFBUF pFBuf, const LINE startLine, boo
             if( 0==cmpi( atag, srKey ) ) {
                if( fHiLiteTag ) {
                   const auto pView( pFBuf->PutFocusOn() );
+                  if( !pView ) { return -1; }
                   const auto iox0( isri2osri( rl, tag, ix0 ) );  SD && DBG( "%s! tagging y=%d x=%" PR_SIZET " L %" PR_SIZET "u", __func__, yLine, iox0, taglen );
                   pView->SetMatchHiLite( Point(yLine,iox0), taglen, true );
                   }

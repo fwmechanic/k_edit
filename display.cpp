@@ -3457,7 +3457,7 @@ void Win::GetLineForDisplay
 //
 //   ViewList manipulations    ViewList manipulations    ViewList manipulations
 //
-PView FBUF::PutFocusOnView() { enum{ SD=0 };
+PView FBUF::SelectView() { enum{ SD=0 };
    // if there is a View associated with this FBUF in the current Window's View list,
    // move it to the head of that list.  Else, create a new View.
    //
@@ -3477,7 +3477,6 @@ PView FBUF::PutFocusOnView() { enum{ SD=0 };
       }
    DLINK_INSERT_FIRST( cvwHd, myView, d_dlinkViewsOfWindow );
    }
-   myView->PutFocusOn();
    return myView;
    }
 
@@ -3503,10 +3502,7 @@ void DestroyViewList( ViewHead *pViewHd ) {
 
 void KillTheCurrentView() {
    KillView( g_CurView() );
-   g_UpdtCurFBuf( g_CurView()->FBuf() );
-   if( g_CurView() ) {
-       g_CurView()->FBuf()->PutFocusOn();
-       }
+   SetWindowSetValidView( -1 );
    }
 
 bool FBUF::UnlinkAllViews() {

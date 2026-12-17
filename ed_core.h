@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include <unordered_set>
+
 //
 // MACRO_BACKSLASH_ESCAPES - Affects escape char defn and behavior in macro
 //                           string literals:
@@ -962,6 +964,8 @@ public:
 private:
    ViewHead       d_dhdViewsOfFBUF;
 public:
+   using HistoryScan = std::unordered_set<PFBUF>;
+   PView          FocusFromHistory( HistoryScan &attempted, bool changed=false );
    PView          PutFocusOn();
    void           LinkView( PView pv );
    void           UnlinkView( PView pv );
@@ -1170,15 +1174,17 @@ public:
 private:
    FileStat       d_LastFileStat;
    bool           d_declinedRefresh = false;
-   PView          PutFocusOnView();
+   PView          SelectView();
+   PView          FocusLoaded( bool contentChanged );
    void           ResetAllViews();
-   bool           FBufReadOk( bool fAllowDiskFileCreate, bool fCreateSilently );
-   bool           ReadDiskFileFailed( int hFile );
+   enum class ReadMode { Existing, Prompt, Create, History };
+   bool           FBufReadOk( ReadMode mode, PCChar historyPath=nullptr );
+   bool           ReadDiskFileFailed( int hFile, bool quiet=false );
    bool           UpdateFromDisk( bool fPromptBeforeRefreshing );
 public:
    FileStat       GetLastFileStat() const { return d_LastFileStat; }
-   bool           ReadDiskFileAllowCreateFailed( bool fCreateSilently=false ) { return !FBufReadOk( true , fCreateSilently ); }
-   bool           ReadDiskFileNoCreateFailed   ()                             { return !FBufReadOk( false, false           ); }
+   bool           ReadDiskFileCreateSilentlyFailed() { return !FBufReadOk( ReadMode::Create ); }
+   bool           ReadDiskFileNoCreateFailed()       { return !FBufReadOk( ReadMode::Existing ); }
    bool           ReadOtherDiskFileNoCreateFailed( PCChar pszName );
    bool           RefreshFailed();
    bool           RefreshFailedShowError();

@@ -465,8 +465,15 @@ STATIC_FXN void lh_handle_pcall_err( lua_State *L, bool fCompileErr=false ) { //
    s_pFbufLuaLog->FmtLastLine( "*** Lua %stime error\n%s", tp, msg );
 #if 1
    s_pFbufLuaLog->PutLastLineRaw( "" );
-   const auto pv( s_pFbufLuaLog->PutFocusOn() );
-   pv->MoveCursor( yMsgStart, 0 );
+   // Focusing <lua> can itself invoke Lua for file type and GETFOCUS.
+   // Log nested errors without starting another focus change.
+   static bool reporting = false;
+   if( reporting || ExecutionHaltRequested() ) { return; }
+   reporting = true;
+   if( const auto pv = s_pFbufLuaLog->PutFocusOn() ) {
+      pv->MoveCursor( yMsgStart, 0 );
+      }
+   reporting = false;
 #else
    const PCChar pll = strrchr( msg, '\n' );
    PCChar pMsg = pll && (*(pll+1) == '\t') && *(pll+2) ? pll+2 : msg;  // if Lua's emsg is multiline, the last line has a leading tab to skip

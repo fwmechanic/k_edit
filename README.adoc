@@ -177,6 +177,13 @@ Information stored in state files includes:
  * recent search-key and replace-string values
  * editor-function invocation-count accumulators (to enable fact-based key assignments)
 
+When restoring history, K tries saved files in order and opens the first one it can read.
+If none can be read, K displays `<!>`.
+K skips unavailable files silently and keeps their relative order, cursor positions and scroll positions.
+An offline share can report a missing file, so automatic recovery never offers to create a file.
+Use `setfile` to retry an entry when the share is back.
+The `-c` cleanup option and Linux cleanup of missing files under `/tmp/` still apply.
+
 ## User Editor Customization via files outside the k_edit worktree
 
 K loads (compiles and executes into its primary Lua environment) a Lua source code file named `${K_SITE_DIR}/k_edit_site.lua`.  The user may define `${K_SITE_DIR}` directly; if not, locations

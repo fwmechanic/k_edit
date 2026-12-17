@@ -23,7 +23,7 @@ class EditorTest(unittest.TestCase):
         self.doc.write_bytes(b"original\n")
 
     def edit(self, macro, fault="", target="doc.txt", wait_for=None, respond=None,
-             normal_startup=False, home=None):
+             normal_startup=False, home=None, editor=EDITOR):
         # Replacement history and cursor positions persist across invocations.
         home = home or tempfile.mkdtemp(dir=self.root)
         env = dict(HOME=home, XDG_CACHE_HOME=home,
@@ -31,8 +31,10 @@ class EditorTest(unittest.TestCase):
         master, slave = pty.openpty()
         try:
             # The startup Lua filename follows the executable name (k.luaedit).
-            args = [Path("k").resolve()] if normal_startup else [EDITOR, "-d"]
-            args.extend(["-I", "ncurses", "-x", "begfile begline " + macro, target])
+            args = [Path("k").resolve()] if normal_startup else [editor, "-d"]
+            args.extend(["-I", "ncurses", "-x", "begfile begline " + macro])
+            if target is not None:
+                args.append(target)
             if wait_for:
                 # Wait for a specific prompt or job result before sending keys.
                 with subprocess.Popen(args, cwd=self.root, env=env, stdin=slave, stdout=slave,
@@ -63,6 +65,152 @@ class EditorTest(unittest.TestCase):
             os.close(slave)
             os.close(master)
         self.assertEqual(list(self.root.rglob("k-*.tmp")), [])
+
+    def seed_history(self, names, include_doc=True):
+        self.edit("exit", home=self.root)
+        state = next(self.root.rglob("editor_unittest.tmp"))
+        lines = state.read_text().splitlines(keepends=True)
+        index = next(i for i, line in enumerate(lines) if line.startswith(f" {self.doc}|"))
+        history = []
+        for i, name in enumerate(names):
+            path = self.root / name
+            path.write_bytes(b"example\n" * 120)
+            # A premature focus at 80x24 would scroll this saved viewport.
+            history.append(f" {path}|{i} 3 4 {70+i} 1234\n")
+        lines[index:index + (0 if include_doc else 1)] = history
+        state.write_text("".join(lines))
+        return state, "".join(history)
+
+    def test_skip_offline_history(self):
+        state, saved = self.seed_history(["missing.txt", "down.txt", "interrupted.txt"])
+        self.edit('"X" saveall exit', "offline", target=None, home=self.root)
+        self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
+        self.assertTrue(state.read_text().endswith(saved + ".\n"))
+        # A subsequent invocation still finds the skipped files in order.
+        self.edit('setfile "Y" saveall exit', target=None, home=self.root)
+        self.assertEqual((self.root / "missing.txt").read_bytes().splitlines()[70], b"examYple")
+
+    def test_missing_history_outside_tmp(self):
+        # Missing /tmp files have a separate no-create policy. A normal
+        # saved path must never prompt either, even when its parent exists.
+        state, _ = self.seed_history([])
+        saved = " /proc/self/cwd/unavailable.txt|0 0 0 0 0\n"
+        state.write_text(state.read_text().replace(f" {self.doc}|", saved + f" {self.doc}|"))
+        self.edit('"X" saveall exit', target=None, home=self.root)
+        self.assertFalse((self.root / "unavailable.txt").exists())
+        for log in self.root.rglob("editor_unittest-*.log"):
+            self.assertFalse(any("Confirm_:" in line for line in log.read_text().splitlines()))
+        self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
+        self.assertIn(saved, state.read_text())
+
+    def test_only_offline_history(self):
+        state, saved = self.seed_history(["down.txt", "missing.txt", "interrupted.txt"], False)
+        self.edit('arg curfile message exit', "offline", target=None, home=self.root)
+        self.assertTrue(state.read_text().endswith(saved + ".\n"))
+        self.assertTrue(any("*** '<!>'" in log.read_text()
+                            for log in self.root.rglob("editor_unittest-*.log")))
+        self.edit('"Y" saveall exit', target=None, home=self.root)
+        self.assertTrue((self.root / "down.txt").read_bytes().startswith(b"Yexample"))
+
+    def test_explicit_history_retry(self):
+        for name in ("interrupted.txt", "down.txt", "missing.txt"):
+            with self.subTest(name=name):
+                self.seed_history([name])
+                self.edit('setfile "Z" saveall exit', "offline", target=None, home=self.root)
+                self.assertEqual((self.root / name).read_bytes().splitlines()[70], b"examZple")
+
+    def test_preloaded_history_file(self):
+        # Startup has read .krsrc, but it still needs full focus setup.
+        self.edit("exit", home=self.root, normal_startup=True)
+        state = next(self.root.rglob("k.tmp"))
+        resource_file = Path(".krsrc").resolve()
+        state.write_text(state.read_text().replace(str(self.doc), str(resource_file)))
+        self.edit("arg curfile message exit", target=None, home=self.root, normal_startup=True)
+        self.assertTrue(any(f"*** '{resource_file}'" in log.read_text()
+                            for log in self.root.rglob("k-*.log")))
+
+    def test_history_path_resolution_failure(self):
+        # A symlink loop makes canonicalization fail before open(). Use
+        # the production editor and its real Lua callbacks for this path.
+        self.edit("exit", home=self.root, normal_startup=True)
+        state = next(self.root.rglob("k.tmp"))
+        loop = self.root / "loop"
+        loop.symlink_to(loop)
+        saved = f" {loop}|0 0 1 2 1234\n"
+        state.write_text(state.read_text().replace(f" {self.doc}|", saved + f" {self.doc}|"))
+        self.edit('"X" saveall exit', target=None, home=self.root, normal_startup=True)
+        self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
+        self.assertIn(saved, state.read_text())
+        # An explicit request reports the error and keeps the same history.
+        self.edit('"Y" saveall exit', target=loop, home=self.root, normal_startup=True,
+                  wait_for=b"Press any key", respond=lambda: b" ")
+        self.assertEqual(self.doc.read_bytes(), b"YXoriginal\n")
+        self.assertIn(saved, state.read_text())
+
+    def test_history_symlink_save(self):
+        state, _ = self.seed_history(["link.txt"], False)
+        link = self.root / "link.txt"
+        link.unlink()
+        link.symlink_to(self.doc)
+        self.edit('"X" saveall exit', target=None, home=self.root)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
+        self.assertIn(f" {self.doc}|", state.read_text())
+
+    def test_history_symlink_existing_target(self):
+        self.seed_history(["link.txt", "other.txt"])
+        link = self.root / "link.txt"
+        link.unlink()
+        link.symlink_to(self.doc)
+        self.edit('"X" saveall exit', target=None, home=self.root)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
+
+    def lua_editor(self, script):
+        # A private executable lets this test supply its own startup Lua file.
+        temp = tempfile.TemporaryDirectory(dir=EDITOR.parent)
+        self.addCleanup(temp.cleanup)
+        editor = Path(temp.name) / EDITOR.name
+        editor.hardlink_to(EDITOR)
+        editor.with_suffix(".luaedit").write_text("""
+            function RegisterAllLuaEdFxns() end
+            function CallEventHandlers() end
+            function record_focus()
+               local f = assert(io.open("focus.log", "a"))
+               f:write(FBUF.new():Name(), "|", View.cur():FName(), "\\n")
+               f:close()
+            end
+        """ + script)
+        return editor
+
+    def test_forget_before_pseudofile_read(self):
+        editor = self.lua_editor("""
+            function StrExpandEnvVars(s) return s end
+            function MenuConfirm() return true end
+            function ReadPseudoFileOk_FROM_C(fb)
+               if fb:Name() == "<files>" then record_focus() end
+               return false
+            end
+        """)
+        self.edit('arg "<files>" setfile arg "doc.txt" setfile arg refresh exit',
+                  editor=editor)
+        self.assertEqual((self.root / "focus.log").read_text().splitlines(),
+                         [f"{self.doc}|{self.doc}", "<files>|<files>"])
+
+    def test_lua_error_during_error_reporting(self):
+        editor = self.lua_editor("""
+            function StrExpandEnvVars(s) error("outer error") end
+            filesettings = {ftype_map = {}}
+            function filesettings.FnmToFType(name)
+               record_focus()
+               if name == "<lua>" then error("nested error") end
+               return "text"
+            end
+        """)
+        self.edit('"X" saveall exit', editor=editor)
+        self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
+        self.assertEqual((self.root / "focus.log").read_text().splitlines(),
+                         ["<lua>|<lua>", f"{self.doc}|{self.doc}"])
 
     def test_linux_command_help(self):
         self.edit('arg "<CMD-SWI-Keys>" setfile meta arg arg "help.txt" setfile exit',
