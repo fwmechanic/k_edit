@@ -124,7 +124,7 @@
    # autostart:=kbfast
 
    nobadeol:=replace "" nl "" nl  # BUGBUG doesn't work
-   nobadeol:alt+0
+   # nobadeol:alt+0
 
    log:=cancel arg "logflush:yes" assign arg "${K_LOGFNM}" setfile endfile
 
@@ -536,8 +536,13 @@
 
    # quik:ctrl+'    # experimental version of an old ws.dll extension
 
-   mrvnote:=cancel Arg "${K_NOTES_DIR:-${HOME:-${USERPROFILE}}\klg\pers}" SwitchToMostRecentlyViewedFileInTree
+   notesdnm:="${K_NOTES_DIR:-${HOME:-${USERPROFILE}}/my/repos/pers}/"
+
+   mrvnote:=cancel arg notesdnm SwitchToMostRecentlyViewedFileInTree
    mrvnote:Alt+2
+
+   worknote:=cancel Arg "/mnt/remote/private_rw/K/devicepros/" SwitchToMostRecentlyViewedFileInTree
+   worknote:alt+w
 
    #같같같같같같같같같같같같같같같같같같같같같같같같같같같같같같같같같같같같
    #�                      === QUICK FILE ACCESS ===                       �
@@ -550,9 +555,8 @@
    edf:=arg curfile endline
    edf:Alt+3
 
-   notesdnm:="${K_NOTES_DIR:-${HOME:-${USERPROFILE}}/my/repos/pers}/"
 
-   kdb:=arg notesdnm "*.kdb" setfile
+   kdb:=cancel arg notesdnm "*.kdb" setfile
    tslog:=endfile emacsnewl begline dttag
 
    worklog:=cancel Arg notesdnm "work.kdb" SetFile
