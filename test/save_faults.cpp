@@ -19,6 +19,29 @@ ssize_t __real_write( int, const void *, size_t );
 int __real_fsync( int );
 int __real_close( int );
 int __real_rename( const char *, const char * );
+int __real_fstat( int, struct stat * );
+
+int __wrap_fstat( int fd, struct stat *st ) {
+   const int result = __real_fstat(fd, st);
+   if( result == 0 && fail("remount") && access("remounted", F_OK) == 0 ) {
+      ++st->st_dev;
+      }
+   return result;
+   }
+
+// Change the pathname after verification reads the old bytes, leaving
+// the descriptor and its metadata intact.
+static ssize_t afterRead( int fd, ssize_t result ) {
+   if( result > 0 && (fail("verify-rename") || fail("verify-error")) ) {
+      struct stat opened, target;
+      if( access("remounted", F_OK) == 0 && __real_fstat(fd, &opened) == 0
+       && stat("doc.txt", &target) == 0 && opened.st_ino == target.st_ino ) {
+         if( fail("verify-error") ) { errno = EIO; return -1; }
+         __real_rename("replacement", "doc.txt");
+         }
+      }
+   return result;
+   }
 
 // Fail once per file. A second automatic attempt would incorrectly
 // select the skipped file, while an explicit retry should succeed.
@@ -58,7 +81,7 @@ ssize_t __wrap_read( int fd, void *data, size_t count ) {
       errno = EHOSTUNREACH;
       return -1;
       }
-   return __real_read(fd, data, count);
+   return afterRead(fd, __real_read(fd, data, count));
    }
 
 #ifdef __GLIBC__
@@ -69,7 +92,7 @@ ssize_t __wrap___read_chk( int fd, void *data, size_t count, size_t size ) {
       errno = EHOSTUNREACH;
       return -1;
       }
-   return __real___read_chk(fd, data, count, size);
+   return afterRead(fd, __real___read_chk(fd, data, count, size));
    }
 #endif
 

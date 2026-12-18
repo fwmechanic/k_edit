@@ -264,14 +264,114 @@ class EditorTest(unittest.TestCase):
         self.edit('endfile up begline "Y" arg arg setfile exit')
         self.assertEqual(self.doc.read_bytes(), data[:-201] + b"Y" + data[-201:])
 
-    def save_after_external_change(self, command, change):
+    def save_after_external_change(self, command, change, edits='"X"', fault=""):
         def change_then_save():
             change()
             return b"\x1b[20~"  # F9
 
+        home = Path(tempfile.mkdtemp(dir=self.root))
         self.edit(f'arg "attempt:={command}" assign arg "attempt:f9" assign '
-                  '"X" arg "ready to save" message',
+                  f'{edits} arg "ready to save" message', fault, home=home,
                   wait_for=b"ready to save", respond=change_then_save)
+        return next(home.rglob("editor_unittest-*.log")).read_bytes()
+
+    def replace_with_copy(self):
+        copy = self.root / "copy"
+        copy.write_bytes(self.doc.read_bytes())
+        copy.replace(self.doc)
+
+    def test_remount_after_save(self):
+        # Cross the write buffer and verification block boundaries. The first
+        # save also adds a missing final newline to the disk representation.
+        data = b"line\r\n" * 24000 + b"last"
+        self.doc.write_bytes(data)
+
+        def remount():
+            self.assertEqual(self.doc.read_bytes(), b"X" + data + b"\r\n")
+            (self.root / "remounted").touch()
+
+        log = self.save_after_external_change("saveall exit", remount,
+                                              '"X" saveall begfile begline "Y"', "remount")
+        self.assertEqual(self.doc.read_bytes(), b"YX" + data + b"\r\n")
+        self.assertIn(b"doc.txt: device\n", log)
+        self.assertIn(b"doc.txt: match", log)
+
+    def test_identical_replacement_on_save(self):
+        # Include bytes which the editor strips or normalizes on load.
+        for original in (b"", b"\xef\xbb\xbforiginal  \r\n", b"original"):
+            with self.subTest(original=original):
+                self.doc.write_bytes(original)
+                log = self.save_after_external_change("arg arg setfile exit", self.replace_with_copy)
+                self.assertIn(b"doc.txt: match", log)
+                self.assertTrue(self.doc.read_bytes().startswith(b"X"))
+
+    def test_identical_replacement_on_sync(self):
+        log = self.save_after_external_change(
+            "sync sync undo dirty +> redo dirty -> saveall exit", self.replace_with_copy)
+        self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
+        self.assertEqual(log.count(b"Disk CRC64"), 1)
+        self.assertEqual(log.count(b"sync: 0 files refreshed"), 2)
+        self.assertNotIn(b"changed on disk", log)
+
+    def test_failed_save_keeps_last_disk_digest(self):
+        # The staged output differs, but a failed rename never published it.
+        log = self.save_after_external_change("sync exit <n <n", self.replace_with_copy,
+                                              '"X" saveall', "rename")
+        self.assertIn(b"Cannot replace", log)
+        self.assertIn(b"doc.txt: match", log)
+        self.assertEqual(self.doc.read_bytes(), b"original\n")
+
+    def test_change_after_matching_digest(self):
+        # A matching replacement still needs the pre-publication checks.
+        log = self.save_after_external_change("saveall +> dirty -> exit <n <n",
+                                              self.replace_with_copy, fault="concurrent-write")
+        self.assertIn(b"doc.txt: match", log)
+        self.assertIn(b"File changed while saving", log)
+        self.assertEqual(self.doc.read_bytes(), b"external edit\n")
+        self.assertFalse((self.root / ".kbackup").exists())
+
+    def test_identical_symlink_target_still_conflicts(self):
+        other = self.root / "other"
+
+        def replace_with_link():
+            other.write_bytes(self.doc.read_bytes())
+            self.doc.unlink()
+            self.doc.symlink_to(other)
+
+        self.save_after_external_change("saveall <n dirty -> exit <n <n", replace_with_link)
+        self.assertTrue(self.doc.is_symlink())
+        self.assertEqual(other.read_bytes(), b"original\n")
+        self.assertFalse((self.root / ".kbackup").exists())
+
+    def test_timestamp_only_change(self):
+        second = 1700000000 * 10**9
+        for command, delta in (("saveall exit", 10**9), ("sync sync saveall exit", 500000000)):
+            with self.subTest(command=command):
+                self.doc.write_bytes(b"original\n")
+                os.utime(self.doc, ns=(second, second))
+
+                def touch():
+                    os.utime(self.doc, ns=(second, second + delta))
+
+                log = self.save_after_external_change(command, touch)
+                self.assertEqual(log.count(b"Disk CRC64"), 1)
+                self.assertIn(b"doc.txt: match", log)
+                self.assertNotIn(b"changed on disk", log)
+                self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
+
+    def test_unverified_replacement(self):
+        def change():
+            self.replace_with_copy()
+            (self.root / "remounted").touch()
+
+        for fault, expected in (("verify-error", b"original\n"), ("verify-rename", b"external\n")):
+            with self.subTest(fault=fault):
+                (self.root / "remounted").unlink(missing_ok=True)
+                (self.root / "replacement").write_bytes(b"external\n")
+                log = self.save_after_external_change("saveall <n dirty -> exit <n <n", change, fault=fault)
+                self.assertIn(b"doc.txt: unverified", log)
+                self.assertEqual(self.doc.read_bytes(), expected)
+                self.assertFalse((self.root / ".kbackup").exists())
 
     def test_decline_external_change(self):
         # Same size, same whole second, different fraction of a second.
@@ -285,7 +385,8 @@ class EditorTest(unittest.TestCase):
             with self.subTest(save=save):
                 self.doc.write_bytes(b"original\n")
                 os.utime(self.doc, ns=(second, second))
-                self.save_after_external_change(f"{save} <n dirty -> exit <n <n", change)
+                log = self.save_after_external_change(f"{save} <n dirty -> exit <n <n", change)
+                self.assertIn(b"doc.txt: different", log)
                 self.assertEqual(self.doc.read_bytes(), b"external\n")
                 self.assertFalse((self.root / ".kbackup").exists())
 
@@ -298,8 +399,9 @@ class EditorTest(unittest.TestCase):
             other.replace(self.doc)
 
         # With no Lua menu the refresh is declined. Saving still needs consent.
-        self.save_after_external_change("sync arg arg setfile <n +> dirty -> "
-                                        "arg arg setfile <y -> exit", replace)
+        log = self.save_after_external_change("sync arg arg setfile <n +> dirty -> "
+                                              "arg arg setfile <y -> exit", replace)
+        self.assertIn(b"doc.txt: different", log)
         self.assertEqual(self.doc.read_bytes(), b"Xoriginal\n")
         self.assertEqual([p.read_bytes() for p in (self.root / ".kbackup").iterdir()], [b"external\n"])
 

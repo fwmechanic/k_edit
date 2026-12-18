@@ -316,6 +316,7 @@ OBJS := \
  fbuf.o         \
  fbuf_edit.o    \
  fbuf_undo.o    \
+ file_digest.o  \
  filename.o     \
  fn_misc.o      \
  fn_text.o      \
@@ -558,7 +559,7 @@ khelp.html: khelp.txt
 	khelp.html
 
 
-UNITTEST_RUNTGTS = run_krbtree_unittest run_dlink_unittest run_bitvector_unittest run_my_strutils_unittest run_my_fio_unittest run_lua_split_unittest run_file_query_unittest run_unittest_tagfind
+UNITTEST_RUNTGTS = run_krbtree_unittest run_dlink_unittest run_bitvector_unittest run_my_strutils_unittest run_my_fio_unittest run_lua_split_unittest run_file_query_unittest run_unittest_tagfind run_file_digest_unittest
 ifndef K_WINDOWS
 UNITTEST_RUNTGTS += run_linux_process_unittest run_os_services_unittest run_file_attribs_unittest
 .PHONY: run_editor_tests
@@ -570,11 +571,17 @@ save_faults_unittest.o: test/save_faults.cpp
 
 editor_unittest: k save_faults_unittest.o
 	$(CXX) save_faults_unittest.o $(OBJS) _buildtime.o $(LIBS) $(LINK_OPTS_COMMON) \
-	   -Wl,--wrap=open,--wrap=read,--wrap=__read_chk,--wrap=write,--wrap=fsync,--wrap=close,--wrap=rename -o $@
+	   -Wl,--wrap=open,--wrap=read,--wrap=__read_chk,--wrap=write,--wrap=fsync,--wrap=close,--wrap=rename,--wrap=fstat -o $@
 endif
 .PHONY: run_unittests $(UNITTEST_RUNTGTS)
 
 run_unittests: $(UNITTEST_RUNTGTS)
+
+run_file_digest_unittest: file_digest_unittest$(EXE_EXT)
+	./file_digest_unittest$(EXE_EXT)
+
+file_digest_unittest$(EXE_EXT): file_digest_unittest.o file_digest.o
+	$(LINK.cpp) $^ $(LOADLIBES) $(LDLIBS) -o $@
 
 run_file_query_unittest: file_query_unittest$(EXE_EXT)
 	./file_query_unittest$(EXE_EXT)

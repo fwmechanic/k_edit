@@ -20,6 +20,7 @@
 #pragma once
 
 #include <unordered_set>
+#include "file_digest.h"
 
 //
 // MACRO_BACKSLASH_ESCAPES - Affects escape char defn and behavior in macro
@@ -1173,13 +1174,15 @@ public:
    //************ Diskfile READ
 private:
    FileStat       d_LastFileStat;
+   FileDigest     d_diskDigest;
    bool           d_declinedRefresh = false;
+   bool           DiskVersionMatches( const FileStat &disk );
    PView          SelectView();
    PView          FocusLoaded( bool contentChanged );
    void           ResetAllViews();
    enum class ReadMode { Existing, Prompt, Create, History };
    bool           FBufReadOk( ReadMode mode, PCChar historyPath=nullptr );
-   bool           ReadDiskFileFailed( int hFile, bool quiet=false );
+   bool           ReadDiskFileFailed( int hFile, FileDigest *digest, bool quiet=false );
    bool           UpdateFromDisk( bool fPromptBeforeRefreshing );
 public:
    FileStat       GetLastFileStat() const { return d_LastFileStat; }

@@ -322,6 +322,58 @@ bool ARG::silentUpdate() {
    }
 #endif
 
+// Verify both the open file and its name. An intervening rename can leave
+// the descriptor pointing at the old, unchanged file.
+STATIC_FXN FileDigest DigestIfStable( PCChar name, const FileStat &expected ) {
+   int fd;
+   if( fio::OpenFileFailed( &fd, name, false ) ) { return {}; }
+   FileHasher hash;
+   FileStat observed;
+   bool ok = observed.Refresh( fd ) && observed == expected;
+   char block[64 * 1024];
+   for( auto left = expected.d_Filesize; ok && left > 0; ) {
+      const auto count = std::min<filesize_t>( left, sizeof(block) );
+      ok = fio::ReadOk( fd, block, count );
+      if( ok ) { hash.Add( block, count ); }
+      left -= count;
+      }
+   ok = ok && observed.Refresh( fd ) && observed == expected;
+   if( fio::Close( fd ) != 0 || !ok || GetFileStat( name ) != expected ) { return {}; }
+   return hash.Finish();
+   }
+
+bool FBUF::DiskVersionMatches( const FileStat &disk ) {
+   const auto &last = d_LastFileStat;
+   if( disk == last ) { return true; }
+   DBG( "Disk metadata changed %s:%s%s%s%s%s", Name(),
+        disk.d_device     != last.d_device     ? " device" : "",
+        disk.d_fileId     != last.d_fileId     ? " fileId" : "",
+        disk.d_Filesize   != last.d_Filesize   ? " size" : "",
+        disk.d_ModifyTime != last.d_ModifyTime ? " mtime" : "",
+        disk.d_mtimeNsec  != last.d_mtimeNsec  ? " mtimeNsec" : "" );
+   // A remount or a timestamp update can leave the bytes unchanged.
+   // A declined refresh still requires explicit consent to overwrite.
+   if( disk.none() || last.none() || d_declinedRefresh || disk.d_Filesize != last.d_Filesize ) { return false; }
+   // A staged save replaces the directory entry itself. Following a new
+   // symlink here would silently authorize overwriting the link.
+   const auto canVerify = [&]() {
+#ifdef _WIN32
+      const FileAttribs attrs( Name() );
+      return attrs.Exists() && !(attrs.Attrs() & FILE_ATTRIBUTE_REPARSE_POINT)
+          && attrs.IsReadonly() == IsDiskRO();
+#else
+      std::error_code error;
+      return std::filesystem::is_regular_file( std::filesystem::symlink_status( Name(), error ) );
+#endif
+      };
+   auto digest = d_diskDigest && canVerify() ? DigestIfStable( Name(), disk ) : FileDigest{};
+   if( digest && !canVerify() ) { digest.reset(); }
+   const bool match = digest && digest == d_diskDigest;
+   DBG( "Disk CRC64 %s: %s", Name(), !digest ? "unverified" : match ? "match" : "different" );
+   if( match ) { d_LastFileStat = disk; }
+   return match;
+   }
+
 bool FBUF::UpdateFromDisk( bool fPromptBeforeRefreshing ) { // Returns true iff file changed, false if not
    if( !FnmIsDiskWritable() || HasWildcard( Name() ) ) { return false; }
    const auto disk( GetFileStat( Name() ) );
@@ -329,7 +381,7 @@ bool FBUF::UpdateFromDisk( bool fPromptBeforeRefreshing ) { // Returns true iff 
       return errno == ENOENT ? Msg( "File has been deleted" )
                              : Msg( "Cannot inspect %s - %s", Name(), strerror(errno) );
       }
-   if( disk == d_LastFileStat ) { return false; }
+   if( DiskVersionMatches( disk ) ) { return false; }
    if( fPromptBeforeRefreshing
     #ifdef fn_su
        && !SilentUpdateMode()
@@ -1372,12 +1424,15 @@ bool FBUF::FBufReadOk( ReadMode mode, PCChar historyPath ) {
       if( !history ) { Msg( "Cannot inspect %s", Name() ); }
       return false;
       }
+   FileDigest digest;
    if( creating && !loaded.d_Filesize ) {
+      digest = FileHasher().Finish();
       PutLineRaw( 0, "" );
       }
    else {
       const bool refresh( HasLines() );
-      if( ReadDiskFileFailed( hFile, history ) ) {
+      if( ReadDiskFileFailed( hFile, &digest, history ) ) {
+         d_diskDigest.reset();
          fio::Close( hFile );
          // Keep an unread history buffer unloaded so a later open retries.
          if( !refresh ) { return false; }
@@ -1428,6 +1483,7 @@ bool FBUF::FBufReadOk( ReadMode mode, PCChar historyPath ) {
       }
   #endif
    d_LastFileStat = loaded;
+   d_diskDigest = digest;
    d_declinedRefresh = false;
    0 && VERBOSE_READ && DBG( "FRd- OK" );
    return true;
@@ -1440,7 +1496,7 @@ bool FBUF::ReadOtherDiskFileNoCreateFailed( PCChar pszName ) {
       ErrorDialogBeepf( "%s does not exist", pszName );
       return true;
       }
-   const auto failed( ReadDiskFileFailed( hFile ) );
+   const auto failed( ReadDiskFileFailed( hFile, nullptr ) );
    fio::Close( hFile );
    return failed;
    }
@@ -1482,7 +1538,7 @@ STATIC_FXN bool backupOldDiskFile( PCChar fnmToBkup, int backupMode, PCChar buff
       }
    }
 
-STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, int fd, PCChar destination, Eol_t eol );
+STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, int fd, PCChar destination, Eol_t eol, FileHasher &hash );
 
 // Only ENOENT means we can safely attempt a no-replace create.
 STATIC_FXN bool InspectSaveTarget( PCChar filename, FileStat &target ) {
@@ -1492,7 +1548,7 @@ STATIC_FXN bool InspectSaveTarget( PCChar filename, FileStat &target ) {
    }
 
 bool FBUF::write_to_disk( PCChar destFileNm, const FileStat &expected, SaveMode saveMode ) {
-   if( NameMatch( destFileNm ) && (d_declinedRefresh || expected != d_LastFileStat) ) {
+   if( NameMatch( destFileNm ) && (d_declinedRefresh || !DiskVersionMatches( expected )) ) {
       if( saveMode == SaveMode::IfUnchanged ) { return false; }
       const auto prompt = expected.none() ? "File deleted. Recreate %s (Y/N)? "
                                           : "File changed on disk. Overwrite %s (Y/N)? ";
@@ -1516,7 +1572,8 @@ bool FBUF::write_to_disk( PCChar destFileNm, const FileStat &expected, SaveMode 
       return Msg( "Cannot create temporary file for %s - %s", destFileNm, strerror(errno) );
       }
    const auto eol( g_fForcePlatformEol ? platform_eol : EolMode() );
-   if( !FBUF_WriteToDiskOk( this, output.fd(), destFileNm, eol ) || !output.Finish() ) {
+   FileHasher hash;
+   if( !FBUF_WriteToDiskOk( this, output.fd(), destFileNm, eol, hash ) || !output.Finish() ) {
       const auto error( errno );
       FlushKeyQueuePrimeScreenRedraw();
       if( ExecutionHaltRequested() ) { return Msg( "User break writing '%s'", destFileNm ); }
@@ -1566,6 +1623,7 @@ bool FBUF::write_to_disk( PCChar destFileNm, const FileStat &expected, SaveMode 
   #endif
    ++d_saveGeneration;
    d_LastFileStat = saved;
+   d_diskDigest = hash.Finish();
    d_declinedRefresh = false;
    UnDirty();
    DispNeedsRedrawStatLn();
@@ -1679,13 +1737,14 @@ namespace BufdWr { // BufdWr "mini module"
       s_Buf.pWriteBufferCurrent = s_Buf.WriteBuffer;
       }
 
-   STATIC_FXN bool FlushFailed( int hFile ) {
+   STATIC_FXN bool FlushFailed( int hFile, FileHasher &hash ) {
       const auto rv( !fio::WriteOk( hFile, s_Buf.WriteBuffer, s_Buf.bytesToWriteThisTime ) );
+      if( !rv ) { hash.Add( s_Buf.WriteBuffer, s_Buf.bytesToWriteThisTime ); }
       ResetVars();
       return rv;
       }
 
-   STATIC_FXN bool WrFailed( int hFile, stref src ) {
+   STATIC_FXN bool WrFailed( int hFile, FileHasher &hash, stref src ) {
       while( src.length() ) {
          const size_t cpyBytes( std::min( src.length(), sizeof(s_Buf.WriteBuffer) - s_Buf.bytesToWriteThisTime ) );
          memcpy( s_Buf.pWriteBufferCurrent, src.data(), cpyBytes );
@@ -1693,7 +1752,7 @@ namespace BufdWr { // BufdWr "mini module"
          s_Buf.pWriteBufferCurrent  += cpyBytes;
          s_Buf.bytesToWriteThisTime += cpyBytes;
          if(    s_Buf.bytesToWriteThisTime == sizeof s_Buf.WriteBuffer
-             && FlushFailed( hFile )
+             && FlushFailed( hFile, hash )
            ) {
             return true;
             }
@@ -1704,7 +1763,7 @@ namespace BufdWr { // BufdWr "mini module"
 
 PCChar EolName( Eol_t eol ) { return eol==EolLF ? "LF" : "CRLF"; }
 
-STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, int hFile_Write, PCChar destination, Eol_t eol ) {
+STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, int hFile_Write, PCChar destination, Eol_t eol, FileHasher &hash ) {
    wrNoiseWrite();
    Msg( "Saving %s%s", destination, eol != pFBuf->EolMode() ? " with platform EOL forced":"" );
    const stref srEol( eol == EolLF ? "\x0A" : "\x0D\x0A" );
@@ -1721,13 +1780,13 @@ STATIC_FXN bool FBUF_WriteToDiskOk( PFBUF pFBuf, int hFile_Write, PCChar destina
    for( auto yLine( 0 ); yLine < maxLine; ++yLine ) {
       if( ExecutionHaltRequested() ) { return false; }
       const auto src( pFBuf->PeekRawLine( yLine ) );
-      if(   (src.length() && BufdWr::WrFailed( hFile_Write, src   ))
-         ||                  BufdWr::WrFailed( hFile_Write, srEol )
+      if(   (src.length() && BufdWr::WrFailed( hFile_Write, hash, src   ))
+         ||                  BufdWr::WrFailed( hFile_Write, hash, srEol )
         ) {
          return false;
          }
       }
-   return !BufdWr::FlushFailed( hFile_Write );
+   return !BufdWr::FlushFailed( hFile_Write, hash );
    }
 
 //

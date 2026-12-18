@@ -374,8 +374,10 @@ public:
       return true;
       }
    bool VUpdtFromBoundary() override {
+      // A verified identity change preserves the clean undo boundary.
+      // Reload discards undo history and a declined refresh stays in conflict.
       d_pFBuf->SetDirty( d_fDirty || d_saveGeneration != d_pFBuf->d_saveGeneration
-                                  || d_LastFileStat != d_pFBuf->d_LastFileStat );
+                                  || d_pFBuf->d_declinedRefresh );
       auto pcv = g_CurView();
       if( pcv->FBuf() == d_pFBuf ) {
          pcv->ScrollOriginAndCursor( d_ViewOrigin, d_ViewCursor );
